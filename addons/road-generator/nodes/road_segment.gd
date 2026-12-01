@@ -259,73 +259,107 @@ func generate_edge_curves():
 	if len(_matched_lanes) == 0:
 		return
 
+	# Sample the same loops as the road mesh, so edge curves follow its outer
+	# gutter edges exactly. A single offset bezier drifts off the mesh on bends,
+	# since a parallel offset of a bezier is not a bezier.
+	var lefts := PackedVector3Array()
+	var centres := PackedVector3Array()
+	var rights := PackedVector3Array()
+	var ups := PackedVector3Array()
+	for boundary in _get_loop_boundaries():
+		var info: GeoLoopInfo = boundary[0]
+		var nf: int = boundary[1]
+		# Lanes span from -width_offset[LEFT] to the summed lane widths, as in insert_geo_loop.
+		var lanes_right: float = info.width_offset[LeftRight.RIGHT][nf]
+		for lane in _matched_lanes:
+			if lane[0] == RoadPoint.LaneType.TRANSITION_ADD:
+				lanes_right += info.add_width[nf]
+			elif lane[0] == RoadPoint.LaneType.TRANSITION_REM:
+				lanes_right += info.rem_width[nf]
+			else:
+				lanes_right += info.nf_width[nf]
+		var left: float = -(info.width_offset[LeftRight.LEFT][nf] + info.w_shoulder[LeftRight.LEFT][nf] + info.gutr_x[nf])
+		var right: float = lanes_right + info.w_shoulder[LeftRight.RIGHT][nf] + info.gutr_x[nf]
+		lefts.append(info.nf_loop[nf] + info.nf_basis[nf] * left)
+		centres.append(info.nf_loop[nf])
+		rights.append(info.nf_loop[nf] + info.nf_basis[nf] * right)
+		ups.append(info.nf_top[nf])
+
 	var _par = get_parent()
+	# Though edge_R is the reverse edge, CSG geometry should be "positive" going
+	# along x, so both side curves run start to end.
+	# TODO(#293): Reverse edge_F, once flickering issue is resolved.
+	_set_polyline_curve(_get_or_add_edge_curve(_par, EDGE_R_NAME), lefts, ups)
+	_set_polyline_curve(_get_or_add_edge_curve(_par, EDGE_C_NAME), centres, ups)
+	_set_polyline_curve(_get_or_add_edge_curve(_par, EDGE_F_NAME), rights, ups)
 
-	var start_offset_R
-	var start_offset_F
-	var end_offset_R
-	var end_offset_F
-	if start_point.alignment == RoadPoint.Alignment.GEOMETRIC:
-		var start_half_width: float = len(start_point.lanes) * start_point.lane_width * 0.5
-		start_offset_R = start_half_width
-		start_offset_F = start_half_width
-	else:
-		assert( start_point.alignment == RoadPoint.Alignment.DIVIDER )
-		start_offset_R = start_point.get_rev_lane_count() * start_point.lane_width
-		start_offset_F = start_point.get_fwd_lane_count() * start_point.lane_width
-	if end_point.alignment == RoadPoint.Alignment.GEOMETRIC:
-		var end_half_width: float = len(end_point.lanes) * end_point.lane_width * 0.5
-		end_offset_R = end_half_width
-		end_offset_F = end_half_width
-	else:
-		assert( end_point.alignment == RoadPoint.Alignment.DIVIDER )
-		end_offset_R = end_point.get_rev_lane_count() * end_point.lane_width
-		end_offset_F = end_point.get_fwd_lane_count() * end_point.lane_width
 
-	# Add edge curves
-	var edge_R: Path3D = _par.get_node_or_null(EDGE_R_NAME)
-	var edge_F: Path3D = _par.get_node_or_null(EDGE_F_NAME)
-	var extra_offset: float = 0.0
-	start_offset_R += start_point.shoulder_width_l + start_point.gutter_profile[0] + extra_offset
-	start_offset_F += start_point.shoulder_width_r + start_point.gutter_profile[0] + extra_offset
-	end_offset_R += end_point.shoulder_width_l + end_point.gutter_profile[0] + extra_offset
-	end_offset_F += end_point.shoulder_width_r + end_point.gutter_profile[0] + extra_offset
+## Returns the edge curve of this name under parent, creating it if missing.
+func _get_or_add_edge_curve(parent: Node, edge_name: String) -> Path3D:
+	var edge: Path3D = parent.get_node_or_null(edge_name)
+	if is_instance_valid(edge):
+		return edge
+	edge = Path3D.new()
+	edge.name = edge_name
+	parent.add_child(edge)
+	edge.owner = parent.owner
+	edge.set_meta("_edit_lock_", true)
+	return edge
 
-	if edge_R == null or not is_instance_valid(edge_R):
-		edge_R = Path3D.new()
-		edge_R.name = EDGE_R_NAME
-		_par.add_child(edge_R)
-		edge_R.owner = _par.owner
-		edge_R.set_meta("_edit_lock_", true)
-	edge_R.curve = Curve3D.new()
-	# Though this is the reverse edge, we want CSG goemetry to be "positive" going along x,
-	# which means however we have this now needs to be this way around.
-	offset_curve(self, edge_R, -start_offset_R, -end_offset_R, start_point, end_point, false)
 
-	if edge_F == null or not is_instance_valid(edge_F):
-		edge_F = Path3D.new()
-		edge_F.name = EDGE_F_NAME
-		_par.add_child(edge_F)
-		edge_F.owner = _par.owner
-		edge_F.set_meta("_edit_lock_", true)
-	edge_F.curve = Curve3D.new()
-	# Per comment above, this one needs to be flipped to make +x CSG cross section go outwards
-	# TODO(#293): Set the last arg to true, once flickering issue is resolved.
-	offset_curve(self, edge_F, start_offset_F, end_offset_F, start_point, end_point, false)
+## Returns [GeoLoopInfo, NearFar] pairs for each geometry loop boundary of the
+## road mesh, start to end, matching _build_geo. Each loop's near side, plus the
+## far side of the last one.
+func _get_loop_boundaries() -> Array:
+	var clength = curve.get_baked_length()
+	var loops := _get_loop_count(clength)
+	var boundaries := []
+	for loop in range(loops):
+		var info := GeoLoopInfo.create(self, null, loop, loops, _matched_lanes, len(_matched_lanes), clength, [], 0.0, 0.0)
+		boundaries.append([info, NearFar.NEAR])
+		if loop == loops - 1:
+			boundaries.append([info, NearFar.FAR])
+	return boundaries
 
-	# Add center curve
-	var edge_C: Path3D = _par.get_node_or_null(EDGE_C_NAME)
-	var start_offset_C: float = 0
-	var end_offset_C: float = 0
 
-	if edge_C == null or not is_instance_valid(edge_C):
-		edge_C = Path3D.new()
-		edge_C.name = EDGE_C_NAME
-		_par.add_child(edge_C)
-		edge_C.owner = _par.owner
-		edge_C.set_meta("_edit_lock_", true)
-	edge_C.curve = Curve3D.new()
-	offset_curve(self, edge_C, start_offset_C, end_offset_C, start_point, end_point, false)
+## Fills lane with a polyline following the road mesh, offset sideways from
+## in_offset at the start to out_offset at the end, eased like mesh lane widths.
+func _set_lane_curve(lane: Path3D, boundaries: Array, in_offset: float, out_offset: float, reverse: bool) -> void:
+	var points := PackedVector3Array()
+	var ups := PackedVector3Array()
+	for boundary in boundaries:
+		var info: GeoLoopInfo = boundary[0]
+		var nf: int = boundary[1]
+		var lateral: float = lerp(in_offset, out_offset, ease(info.offset[nf], smooth_amount))
+		points.append(info.nf_loop[nf] + info.nf_basis[nf] * lateral)
+		ups.append(info.nf_top[nf])
+	if reverse:
+		points.reverse()
+		ups.reverse()
+	_set_polyline_curve(lane, points, ups)
+
+
+## Fills path with a polyline through points in this segment's space, tilted
+## so its up vectors follow ups.
+func _set_polyline_curve(path: Path3D, points: PackedVector3Array, ups: PackedVector3Array) -> void:
+	# The segment sits in RoadContainer orientation, so this maps both points
+	# and directions into the path's space.
+	var to_path := path.global_transform.affine_inverse() * global_transform
+	var dst := Curve3D.new()
+	for pt in points:
+		dst.add_point(to_path * pt)
+
+	# Read untilted frames first, as setting a tilt rebakes the curve.
+	var tilts := PackedFloat32Array()
+	for idx in range(dst.point_count):
+		var offset := dst.get_closest_offset(dst.get_point_position(idx))
+		var frame := dst.sample_baked_with_rotation(offset)
+		var up := (to_path.basis * ups[idx]).normalized()
+		var tilt_dir := 1.0 if frame.basis.x.dot(up) > 0 else -1.0
+		tilts.append(frame.basis.y.angle_to(up) * tilt_dir)
+	for idx in range(dst.point_count):
+		dst.set_point_tilt(idx, tilts[idx])
+	path.curve = dst
 
 
 ## Utility to auto generate all road lanes for this road for use by AI.
@@ -393,6 +427,8 @@ func generate_lane_segments(_debug: bool = false) -> bool:
 		push_warning("Lane parent unexpected for segment %s" % get_id())
 
 	var _tmppar = _par.get_children()
+	# Lanes follow the road mesh loops, see _set_lane_curve.
+	var boundaries := _get_loop_boundaries()
 	for this_match in _matched_lanes:
 		# Reusable name to check for and re-use, based on "tagged names".
 		var ln_name = "p%s_n%s%s" % [this_match[2], this_match[3], suffix]
@@ -451,11 +487,10 @@ func generate_lane_segments(_debug: bool = false) -> bool:
 
 		new_ln.transition = ln_type == RoadPoint.LaneType.TRANSITION_ADD || ln_type == RoadPoint.LaneType.TRANSITION_REM
 
-		# TODO(#46): Swtich to re-sampling and adding more points following the
-		# curve along from the parent path generator, including its use of ease
-		# in and out at the edges.
+		# Re-sample the road mesh loops, including their ease in and out, so lanes
+		# stay centred on the mesh lanes around bends (#46).
 		if not is_user_editable:
-			offset_curve(self, new_ln, in_offset, out_offset, start_point, end_point, new_ln_reverse)
+			_set_lane_curve(new_ln, boundaries, in_offset, out_offset, new_ln_reverse)
 
 		new_ln.draw_in_editor = container.draw_lanes_editor
 		new_ln.draw_in_game = container.draw_lanes_game
@@ -913,6 +948,19 @@ func _top_side_normal_for_offset_eased(curve: Curve3D, sample_position: float) -
 #	return xoxoxo
 
 
+## Returns the number of geometry loops for a curve of this length. In this
+## context, loop refers to "quad" faces, not the edges, as it will be a loop of
+## generated faces.
+func _get_loop_count(clength: float) -> int:
+	if low_poly: # one third the geo
+		# Remove all loops between road points, so it's a straight mesh with no
+		# loops. In the future, this could be reduce to just a lower density.
+		# This makes interactivity in the UI much faster, but could also work for
+		# in-game LODs.
+		return int(max(floor(clength / density / LOWPOLY_FACTOR), 1.0)) # Need at least 1 loop.
+	return int(max(floor(clength / density), 1.0)) # Need at least 1 loop.
+
+
 func _build_geo():
 	if not is_instance_valid(road_mesh):
 		return
@@ -926,17 +974,7 @@ func _build_geo():
 		return
 
 	var clength = curve.get_baked_length()
-	# In this context, loop refers to "quad" faces, not the edges, as it will
-	# be a loop of generated faces.
-	var loops: int
-	if low_poly: # one third the geo
-		# Remove all loops between road points, so it's a straight mesh with no
-		# loops. In the future, this could be reduce to just a lower density.
-		# This makes interactivity in the UI much faster, but could also work for
-		# in-game LODs.
-		loops = int(max(floor(clength / density / LOWPOLY_FACTOR), 1.0)) # Need at least 1 loop.
-	else:
-		loops = int(max(floor(clength / density), 1.0)) # Need at least 1 loop.
+	var loops := _get_loop_count(clength)
 
 	# Keep track of UV position over lane, to be seamless within the segment.
 	var lane_uvs_length := []
