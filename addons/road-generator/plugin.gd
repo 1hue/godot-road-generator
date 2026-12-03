@@ -1363,7 +1363,10 @@ func unsnap_container(container: RoadContainer, initial_trans: Array[Transform3D
 	for idx in container.edge_rp_locals.size():
 		var local_rp: RoadPoint = container.get_node_or_null(container.edge_rp_locals[idx])
 		var local_dir: int = container.edge_rp_local_dirs[idx]
-		var other_rp: RoadPoint = container.get_node_or_null(container.edge_rp_targets[idx])
+		var other_cont: RoadContainer = container.get_node_or_null(container.edge_containers[idx])
+		if not is_instance_valid(other_cont):
+			continue
+		var other_rp: RoadPoint = other_cont.get_node_or_null(container.edge_rp_targets[idx])
 		var other_dir: int = container.edge_rp_target_dirs[idx]
 		if not is_instance_valid(other_rp):
 			continue
@@ -2003,6 +2006,13 @@ func subaction_flip_roadpoint(rp: RoadPoint, undo_redo:EditorUndoRedoManager) ->
 
 	undo_redo.add_do_property(rp, "traffic_dir", _new_traffic_dirs)
 	undo_redo.add_undo_property(rp, "traffic_dir", _initial_dirs)
+
+	# Lane markings too, since emit_transform (and its auto_lanes) is skipped while internal updating
+	var _initial_lanes: Array[RoadPoint.LaneType] = rp.lanes.duplicate(true)
+	var _new_lanes: Array[RoadPoint.LaneType] = rp.lanes.duplicate(true)
+	_new_lanes.reverse()
+	undo_redo.add_do_property(rp, "lanes", _new_lanes)
+	undo_redo.add_undo_property(rp, "lanes", _initial_lanes)
 
 	undo_redo.add_do_property(rp, "prior_mag", rp.next_mag)
 	undo_redo.add_undo_property(rp, "prior_mag", rp.prior_mag)

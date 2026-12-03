@@ -769,6 +769,7 @@ func _handle_select_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				_clear_targets()
 				return INPUT_PASS
 			_clear_targets()
+			pre_snap_trans = []
 			if selection is RoadContainer:
 				pre_snap_trans = [selection.global_transform]
 				# TODO: Add each cross-connected RP that is not part of subscene.
@@ -778,11 +779,12 @@ func _handle_select_mode_input(camera: Camera3D, event: InputEvent) -> int:
 		elif event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
 			# Drag potentially ended
 			if snapping == SnapState.HINTING:
-				var res = _perform_action(camera)
+				_perform_action(camera)
 				snapping = SnapState.IDLE
 				_clear_targets()
 				plg.update_overlays()
-				return res
+				# Let editor commit its own drag otherwise stays mid-transform
+				return INPUT_PASS
 			snapping = SnapState.IDLE
 			_clear_targets()
 			plg.update_overlays()
@@ -803,8 +805,11 @@ func _handle_select_mode_input(camera: Camera3D, event: InputEvent) -> int:
 			pass # Not implemented yet (drag road_edges along with self)
 		elif selection is RoadContainer:
 			# Identify if snapping or unsnapping
-			if snapping == SnapState.IDLE or pre_snap_trans[0].origin == selection.global_transform.origin:
-					return INPUT_PASS
+			# No pre-drag transform when the drag started on an unselected container
+			if snapping == SnapState.IDLE or pre_snap_trans.is_empty():
+				return INPUT_PASS
+			if pre_snap_trans[0].origin == selection.global_transform.origin:
+				return INPUT_PASS
 			var container: RoadContainer = selection
 			var cont_connections: Array = container.get_connected_edges()
 			if cont_connections.size() > 0:
@@ -881,19 +886,19 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				var rp_hover_pos: Vector2 = camera.unproject_position(rp_hover.global_transform.origin)
 
 				var closest_rp:RoadPoint = plg.get_nearest_edge_road_point(selection, camera, cursor)
+				if not is_instance_valid(closest_rp):
+					plg.update_overlays()
+					return INPUT_PASS
 				var closest_filled:bool = closest_rp.is_prior_connected() and closest_rp.is_next_connected()
 				var closest_pos: Vector2 = camera.unproject_position(closest_rp.global_transform.origin)
 
 				if closest_rp == rp_hover:
 					pass
 				elif closest_filled:
-					var hover_prior = rp_hover.get_prior_road_node()
-					var hover_next = rp_hover.get_next_road_node()
-					var prior_same = is_instance_valid(hover_prior) and hover_prior.container == selection
-					var next_same = is_instance_valid(hover_next) and hover_next.container == selection
+					var hover_connected := closest_rp in [rp_hover.get_prior_road_node(), rp_hover.get_next_road_node()]
 					if closest_rp.container == rp_hover.container and closest_rp.container.is_subscene():
 						pass
-					elif (prior_same or next_same):
+					elif hover_connected:
 						hint_source_nodes.append(closest_rp)
 						hint_source_points.append(closest_pos)
 						hint_target_nodes.append(rp_hover)
@@ -1166,7 +1171,8 @@ func _perform_action(camera: Camera3D) -> int:
 				# must rely on connected signals, due to translation completing on its own
 				var other_rp: RoadPoint = hint_target_nodes[0]
 				var tgt_rp: RoadPoint = hint_source_nodes[0]
-				plg.snap_container_to_road_point(tgt_rp, other_rp, pre_snap_trans) # init transform?
+				# Run undo in order: defer to land after editor move action
+				plg.snap_container_to_road_point.call_deferred(tgt_rp, other_rp, pre_snap_trans)
 			elif hint_target_nodes[0] is RoadIntersection:
 				pass  # would only be for overwriting translation intention of siblings
 			return INPUT_STOP
@@ -1174,7 +1180,7 @@ func _perform_action(camera: Camera3D) -> int:
 			var selection: Node = plg.get_selected_node()
 			if selection is RoadContainer:
 				var container: RoadContainer = selection
-				plg.unsnap_container(container, pre_snap_trans)
+				plg.unsnap_container.call_deferred(container, pre_snap_trans)
 			return INPUT_STOP
 		HintState.CREATE_RP:
 			if hint_source_nodes[0] is RoadPoint or hint_source_nodes[0] is RoadContainer:

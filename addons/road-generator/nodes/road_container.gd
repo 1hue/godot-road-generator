@@ -701,12 +701,6 @@ func get_connected_edges() -> Array:
 	for idx in len(edge_rp_locals):
 		var edge: RoadPoint = get_node_or_null(edge_rp_locals[idx])
 		var target_cont: RoadContainer = get_node_or_null(edge_containers[idx])
-#		var is_scene =
-		# Find out if the target container is a scene
-		if target_cont and target_cont.scene_file_path:
-			print("%s %s is a scene %s" % [Time.get_ticks_msec(), target_cont.name, target_cont.scene_file_path])
-#		else:
-#			print("target_cont is null")
 		if not target_cont:
 			continue
 		var target: RoadPoint = target_cont.get_node_or_null(edge_rp_targets[idx])
@@ -823,7 +817,7 @@ func validate_edges(autofix: bool = false) -> bool:
 				if loc_diff.length() < 0.001:
 					pass  # floating point rounding margin
 				elif autofix:
-					snap_and_update(tg_node, this_pt)
+					snap_and_update(tg_node, this_pt, this_dir == target_dir)
 					continue
 				else:
 					# don't auto-clear this ever, as it's not related to export var references
@@ -1002,7 +996,10 @@ func get_transform_for_snap_rp(src_rp: RoadPoint, tgt_rp: RoadPoint) -> Array:
 ##
 ## Useful to fix or update after the transformation of points / road containers
 ## with connections to other containers.
-func snap_and_update(rp_a: Node, rp_b: Node) -> void:
+##
+## flip: points join on the same side (next to next or prior to prior), so face
+## opposite ways
+func snap_and_update(rp_a: Node, rp_b: Node, flip: bool = false) -> void:
 	if debug:
 		print("Snapping %s and %s" % [rp_a.name, rp_b.name])
 	var rpa_sub = rp_a.container.is_subscene()
@@ -1026,11 +1023,8 @@ func snap_and_update(rp_a: Node, rp_b: Node) -> void:
 		print("Snapping %s/%s to position/settings of %s/%s" % [
 			tgt_pt.container.name, tgt_pt.name, src_pt.container.name, src_pt.name])
 
-	# Update all other settings; this (possibly badly!) assumes that the
-	# edge being updated is oriented the same way as the source (ie prio -> next)
 	tgt_pt._is_internal_updating = true
-	tgt_pt.global_transform = src_pt.global_transform
-	tgt_pt.copy_settings_from(src_pt)
+	tgt_pt.copy_settings_from(src_pt, true, flip)
 	tgt_pt._is_internal_updating = false
 	# Trigger emit_transform only once
 	# tgt_pt.emit_transform() causes crashing, but is *definitely* in need of refreshing.
@@ -1255,7 +1249,9 @@ func on_point_update(node:RoadGraphNode, low_poly:bool) -> void:
 			_emit_road_updated([inter])
 		return
 	var point: RoadPoint = node as RoadPoint
-	if point.is_on_edge():
+	# Mid-drag edges are expected apart until release, e.g. a container being
+	# dragged notifies its points before setting _drag_init_transform
+	if point.is_on_edge() and not low_poly:
 		#var prior = point.get_prior_road_node()
 		#var next = point.get_next_road_node()
 		# TODO: Need to trigger transform updates on these nodes,

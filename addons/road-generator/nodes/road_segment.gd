@@ -716,6 +716,8 @@ func clear_lane_segments(ignore_list: Array = []) -> void:
 		var lr:RoadLane = l.get_node_or_null(l.lane_right)
 		if lr && lr.lane_left == lr.get_path_to(l):
 			lr.lane_left = NodePath("")
+		# Out of the tree now, else a rebuild this frame finds and reuses it by name
+		l.get_parent().remove_child(l)
 		l.queue_free()
 
 

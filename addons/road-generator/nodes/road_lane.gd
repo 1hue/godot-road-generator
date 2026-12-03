@@ -565,6 +565,7 @@ func _get_draw_in_editor() -> bool:
 
 func show_fins(value: bool) -> void:
 	_draw_override = value
+	refresh_geom = true
 	rebuild_geom()
 
 

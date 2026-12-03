@@ -174,6 +174,7 @@ var next_seg:RoadSegment
 var _last_update_ms ## To calculate min updates.
 var _is_internal_updating: bool = false ## Very special cases to bypass autofix cyclic
 var _skip_next_on_transform: bool = false ## To avoid retriggering builds after exiting and re-entering scene
+var _following_partner: bool = false ## To stop a partner moved by _move_cross_container_partners moving back
 var _last_emitted_transform := Transform3D() ## To ignore no-op transform notifications, e.g. on tree re-entry
 var _last_emit_was_low_poly := false ## To let the drag-release commit through the no-op filter
 var _last_emitted_mag_prior := 0.0 ## For gizmo load deduping
@@ -480,6 +481,8 @@ func _set_thickness(value: float) -> void:
 func _notification(what):
 	if not is_instance_valid(container):
 		return  # Might not be initialized yet.
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED and not _following_partner and not _is_internal_updating:
+		_move_cross_container_partners()
 	if what == NOTIFICATION_TRANSFORM_CHANGED:
 		if _skip_next_on_transform:
 			_skip_next_on_transform = false
@@ -493,6 +496,30 @@ func _notification(what):
 
 		if mag_changed or low_poly_released or !global_transform.is_equal_approx(_last_emitted_transform):
 			emit_transform(low_poly)
+
+
+## Keep connected edge points of other containers on this point. Saved subscenes
+## stay put and get flagged by validate_edges instead. Only local moves count,
+## so dragging a whole container leaves partners for unsnapping
+func _move_cross_container_partners() -> void:
+	for idx in container.edge_rp_locals.size():
+		if container.get_node_or_null(container.edge_rp_locals[idx]) != self:
+			continue
+		var other_cont: Node = container.get_node_or_null(container.edge_containers[idx])
+		if not is_instance_valid(other_cont) or other_cont.is_subscene():
+			continue
+		var partner: RoadPoint = other_cont.get_node_or_null(container.edge_rp_targets[idx])
+		if not is_instance_valid(partner):
+			continue
+
+		var partner_transform := global_transform
+		if container.edge_rp_local_dirs[idx] == container.edge_rp_target_dirs[idx]:
+			partner_transform.basis = partner_transform.basis.rotated(partner_transform.basis.y, PI)
+		if partner.global_transform.is_equal_approx(partner_transform):
+			continue
+		partner._following_partner = true
+		partner.global_transform = partner_transform
+		partner._following_partner = false
 
 
 func emit_transform(low_poly=false):
@@ -865,16 +892,24 @@ func update_traffic_dir(traffic_update):
 	emit_transform()
 
 
-## Takes an existing RoadPoint and returns a new copy
-func copy_settings_from(ref_road_point: RoadPoint, copy_transform: bool = true) -> void:
+## Copy road settings from another RoadPoint
+##
+## flip: ref faces the opposite way, like edges joined next to next, so mirror
+## lanes, shoulders and handles and turn the transform around
+func copy_settings_from(ref_road_point: RoadPoint, copy_transform: bool = true, flip: bool = false) -> void:
 	var tmp_auto_lane = ref_road_point.auto_lanes
 	auto_lanes = false
-	traffic_dir = ref_road_point.traffic_dir.duplicate(true)
-	lanes = ref_road_point.lanes.duplicate(true)
+	var new_dirs: Array[LaneDir] = ref_road_point.traffic_dir.duplicate(true)
+	var new_lanes: Array[LaneType] = ref_road_point.lanes.duplicate(true)
+	if flip:
+		new_dirs = flipped_traffic_dir(new_dirs)
+		new_lanes.reverse()
+	traffic_dir = new_dirs
+	lanes = new_lanes
 	auto_lanes = tmp_auto_lane
 	lane_width = ref_road_point.lane_width
-	shoulder_width_l = ref_road_point.shoulder_width_l
-	shoulder_width_r = ref_road_point.shoulder_width_r
+	shoulder_width_l = ref_road_point.shoulder_width_r if flip else ref_road_point.shoulder_width_l
+	shoulder_width_r = ref_road_point.shoulder_width_l if flip else ref_road_point.shoulder_width_r
 	gutter_profile.x = ref_road_point.gutter_profile.x
 	gutter_profile.y = ref_road_point.gutter_profile.y
 	create_geo = ref_road_point.create_geo
@@ -884,9 +919,26 @@ func copy_settings_from(ref_road_point: RoadPoint, copy_transform: bool = true) 
 	flatten_terrain = ref_road_point.flatten_terrain
 
 	if copy_transform:
-		prior_mag = ref_road_point.prior_mag
-		next_mag = ref_road_point.next_mag
+		prior_mag = ref_road_point.next_mag if flip else ref_road_point.prior_mag
+		next_mag = ref_road_point.prior_mag if flip else ref_road_point.next_mag
 		global_transform = ref_road_point.global_transform
+		if flip:
+			global_basis = global_basis.rotated(global_basis.y, PI)
+
+
+## Traffic directions as seen from the other end, like [REVERSE, FORWARD, FORWARD]
+## becoming [REVERSE, REVERSE, FORWARD]
+static func flipped_traffic_dir(dirs: Array[LaneDir]) -> Array[LaneDir]:
+	var flipped: Array[LaneDir] = []
+	for dir in dirs:
+		match dir:
+			LaneDir.FORWARD:
+				flipped.push_front(LaneDir.REVERSE)
+			LaneDir.REVERSE:
+				flipped.push_front(LaneDir.FORWARD)
+			_:
+				flipped.push_front(dir)
+	return flipped
 
 
 ## Returns true if RoadPoint is primary selection in Scene panel
@@ -962,14 +1014,8 @@ func connect_roadpoint(this_direction: int, target_rp: Node, target_direction: i
 	var target_path = target_rp.get_path_to(self)
 	#print("Connecting %s (%s) and %s (%s)" % [self, this_direction, target_rp, target_direction])
 
-	var refresh = container._auto_refresh
-	container._auto_refresh = false
-
-	# Skip the auto fix, so we can override both directions at once.
-	self._is_internal_updating = true
-	target_rp._is_internal_updating = true
-
-	# Short circuit before setting any properties if we need to exit.
+	# Short circuit before setting any flags or properties, so a failed
+	# connection doesn't leave both points stuck in internal updating
 	match target_direction:
 		PointInit.NEXT:
 			if target_rp.next_pt_init:
@@ -981,20 +1027,29 @@ func connect_roadpoint(this_direction: int, target_rp: Node, target_direction: i
 				push_error("The connecting RP's prior point is already set: %s:%s" % [
 					target_rp.name, target_rp.prior_pt_init])
 				return false
-
-	# Now do actual property setting
 	match this_direction:
 		PointInit.NEXT:
 			if self.next_pt_init:
 				push_error("This RP's next point is already set: %s:%s" % [
 					self.name, self.next_pt_init])
 				return false # already connected
-			self.next_pt_init = local_path
 		PointInit.PRIOR:
 			if self.prior_pt_init:
 				push_error("This RP's prior point is already set: %s:%s" % [
 					self.name, self.prior_pt_init])
 				return false # already connected
+
+	var refresh = container._auto_refresh
+	container._auto_refresh = false
+
+	# Skip the auto fix, so we can override both directions at once.
+	self._is_internal_updating = true
+	target_rp._is_internal_updating = true
+
+	match this_direction:
+		PointInit.NEXT:
+			self.next_pt_init = local_path
+		PointInit.PRIOR:
 			self.prior_pt_init = local_path
 
 	# Alreaedy short circuited prior connections for target
@@ -1180,10 +1235,10 @@ func disconnect_container(this_direction: int, target_direction: int) -> bool:
 		return false
 	else:
 		target_ct = container.get_node_or_null(target_ct_path)
-		target_pt = target_ct.get_node_or_null(target_pt_path)
 		if not is_instance_valid(target_ct):
 			push_error("Invalid target path %s on %s, can't disconnect" % [target_ct_path, container.name])
 			return false
+		target_pt = target_ct.get_node_or_null(target_pt_path)
 		if not is_instance_valid(target_pt):
 			push_error("Invalid point %s on %s, can't disconnect" % [target_pt_path, container.name])
 			return false
