@@ -109,14 +109,9 @@ func _ready() -> void:
 	set_notify_transform(true) # TODO: Validate if both are necessary
 	set_notify_local_transform(true)
 	_last_emitted_transform = global_transform
-	if not container or not is_instance_valid(container):
-		var par = get_parent()
-		# Can't type check, circular dependency -____-
-		#if not par is RoadContainer:
-		if not par.has_method("is_road_container"):
-			push_warning("Parent of RoadIntersection %s is not a RoadContainer" % self.name)
-		container = par
-	on_transform.connect(container.on_point_update)
+	if not is_instance_valid(container):
+		push_warning("Parent of RoadIntersection %s is not a RoadContainer" % self.name)
+		return
 
 	_do_roadmesh_creation()
 	if container.debug_scene_visible and is_instance_valid(_mesh):
@@ -166,6 +161,12 @@ func is_road_intersection() -> bool:
 ## directly by the RoadIntersection itself.
 func emit_transform(low_poly: bool = false) -> void:
 	is_dirty = true
+	if not is_instance_valid(container) or not is_inside_tree():
+		return # Not ready, not under a container, or replaced, like by toggling editable children
+	# Called directly, as a connection would stick to the old container after reparenting.
+	# Container ready rebuilds everything once siblings are ready
+	if container.is_node_ready():
+		container.on_point_update(self, low_poly)
 	on_transform.emit(self, low_poly)
 
 

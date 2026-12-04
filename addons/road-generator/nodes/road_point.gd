@@ -211,16 +211,9 @@ func _ready():
 	traffic_dir = traffic_dir.duplicate(true)
 	lanes = lanes.duplicate(true)
 
-	if not container or not is_instance_valid(container):
-		var par = get_parent()
-		# Can't type check, circular dependency -____-
-		#if not par is RoadContainer:
-		if not par.has_method("is_road_container"):
-			push_warning("Parent of RoadPoint %s is not a RoadContainer" % self.name)
-			return
-		container = par
-
-	on_transform.connect(container.on_point_update)
+	if not is_instance_valid(container):
+		push_warning("Parent of RoadPoint %s is not a RoadContainer" % self.name)
+		return
 
 	# TODO: If a new roadpoint is just added, we need to trigger this. But,
 	# if this is just a scene startup, would be better to call it once only
@@ -240,6 +233,7 @@ func _exit_tree():
 	# Proactively disconnected any connected road segments, no longer valid.
 	if is_queued_for_deletion():
 		if is_instance_valid(prior_seg):
+			prior_seg.clear_edge_curves() # Can sit under the other RoadPoint
 			prior_seg.queue_free()
 		if is_instance_valid(next_seg):
 			next_seg.queue_free()
@@ -479,6 +473,15 @@ func _set_thickness(value: float) -> void:
 
 
 func _notification(what):
+	# Deleting in the editor only unparents (kept for undo), so segments would keep building
+	# towards this point, now outside the tree at the origin
+	if what == NOTIFICATION_UNPARENTED:
+		_remove_segments()
+		return
+	if what == NOTIFICATION_PARENTED and is_node_ready():
+		# Undo of a delete, or reparenting. Deferred until in the tree
+		emit_transform.call_deferred()
+		return
 	if not is_instance_valid(container):
 		return  # Might not be initialized yet.
 	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED and not _following_partner and not _is_internal_updating:
@@ -498,18 +501,31 @@ func _notification(what):
 			emit_transform(low_poly)
 
 
+## Remove segments to neighbours, with their lanes and edge curves
+func _remove_segments() -> void:
+	for seg in [prior_seg, next_seg]:
+		if not is_instance_valid(seg) or seg.is_queued_for_deletion():
+			continue
+		seg.container.remove_segment(seg)
+	prior_seg = null
+	next_seg = null
+
+
 ## Keep connected edge points of other containers on this point. Saved subscenes
 ## stay put and get flagged by validate_edges instead. Only local moves count,
 ## so dragging a whole container leaves partners for unsnapping
 func _move_cross_container_partners() -> void:
+	if not is_inside_tree():
+		return
+
 	for idx in container.edge_rp_locals.size():
 		if container.get_node_or_null(container.edge_rp_locals[idx]) != self:
 			continue
 		var other_cont: Node = container.get_node_or_null(container.edge_containers[idx])
 		if not is_instance_valid(other_cont) or other_cont.is_subscene():
 			continue
-		var partner: RoadPoint = other_cont.get_node_or_null(container.edge_rp_targets[idx])
-		if not is_instance_valid(partner):
+		var partner: RoadPoint = container.get_node_or_null(container.edge_rp_targets[idx])
+		if not is_instance_valid(partner) or not partner.is_inside_tree():
 			continue
 
 		var partner_transform := global_transform
@@ -526,6 +542,8 @@ func emit_transform(low_poly=false):
 	if _is_internal_updating:
 		# Special internal update should bypass emit_transform, such as moving two edges in parallel
 		return
+	if not is_instance_valid(container) or not is_inside_tree():
+		return # Not ready, not under a container, or replaced, like by toggling editable children
 	# Reset the _last_* vars inline
 	_last_emitted_transform = global_transform
 	_last_emit_was_low_poly = low_poly
@@ -539,6 +557,10 @@ func emit_transform(low_poly=false):
 		var _gizmo:Node3DGizmo = _gizmos[0]
 		if is_instance_valid(_gizmo):
 			_gizmo.get_plugin().refresh_gizmo(_gizmo)
+	# Called directly, as a connection would stick to the old container after reparenting.
+	# Container ready rebuilds everything once siblings are ready
+	if container.is_node_ready():
+		container.on_point_update(self, low_poly)
 	on_transform.emit(self, low_poly)
 
 	# Refresh lane-transition warnings on this point and its neighbours, since a
@@ -669,7 +691,7 @@ func get_prior_road_node(limit_same_container: bool = false) -> RoadGraphNode:
 		if not is_instance_valid(target_container):
 			push_warning("Invalid edge container on %s, refresh roads" % container.name)
 			return null
-		var reverse_rp = target_container.get_node_or_null(container.edge_rp_targets[_idx])
+		var reverse_rp = container.get_node_or_null(container.edge_rp_targets[_idx])
 		if not is_instance_valid(reverse_rp):
 			push_warning("Invalid reciprocal edge RP on container %s, refresh roads" % target_container.name)
 			return null
@@ -702,7 +724,7 @@ func get_next_road_node(limit_same_container: bool = false) -> RoadGraphNode:
 		if not is_instance_valid(target_container):
 			push_warning("Invalid edge container on %s, refresh roads" % container.name)
 			return null
-		var reverse_rp = target_container.get_node_or_null(container.edge_rp_targets[_idx])
+		var reverse_rp = container.get_node_or_null(container.edge_rp_targets[_idx])
 		if not is_instance_valid(reverse_rp):
 			push_warning("Invalid reciprocal edge RP on container %s, refresh roads" % target_container.name)
 			return null
@@ -1065,8 +1087,9 @@ func connect_roadpoint(this_direction: int, target_rp: Node, target_direction: i
 
 	self._is_internal_updating = false
 	target_rp._is_internal_updating = false
-	target_rp.container.on_point_update(target_rp, false)
+	# Edges first, as on_point_update validates them
 	container.update_edges()
+	target_rp.container.on_point_update(target_rp, false)
 	return true
 
 
@@ -1176,13 +1199,13 @@ func connect_container(this_direction: int, target_rp: RoadPoint, target_directi
 
 	# Update this container pointing to target rp
 	container.edge_containers[this_idx] = container.get_path_to(target_ct)
-	container.edge_rp_targets[this_idx] = target_ct.get_path_to(target_rp)
+	container.edge_rp_targets[this_idx] = container.get_path_to(target_rp)
 	container.edge_rp_target_dirs[this_idx] = target_direction
 	target_rp.update_gizmos()
 
 	# Update target container pointing to this rp
 	target_ct.edge_containers[target_idx] = target_ct.get_path_to(container)
-	target_ct.edge_rp_targets[target_idx] = container.get_path_to(self)
+	target_ct.edge_rp_targets[target_idx] = target_ct.get_path_to(self)
 	target_ct.edge_rp_target_dirs[target_idx] = this_direction
 	update_gizmos()
 
@@ -1238,14 +1261,14 @@ func disconnect_container(this_direction: int, target_direction: int) -> bool:
 		if not is_instance_valid(target_ct):
 			push_error("Invalid target path %s on %s, can't disconnect" % [target_ct_path, container.name])
 			return false
-		target_pt = target_ct.get_node_or_null(target_pt_path)
+		target_pt = container.get_node_or_null(target_pt_path)
 		if not is_instance_valid(target_pt):
 			push_error("Invalid point %s on %s, can't disconnect" % [target_pt_path, container.name])
 			return false
 		for idx in range(len(target_ct.edge_rp_locals)):
 			var _rp_local = target_ct.edge_rp_locals[idx]
 			var _rp_localdir = target_ct.edge_rp_local_dirs[idx]
-			if _rp_local == target_pt_path and _rp_localdir == target_direction:
+			if target_ct.get_node_or_null(_rp_local) == target_pt and _rp_localdir == target_direction:
 				target_idx = idx
 				break
 
@@ -1434,6 +1457,8 @@ func get_thickness():
 		return underside_thickness
 	if is_instance_valid(container) and container.underside_thickness != -1.0:
 		return container.underside_thickness
+	if not is_instance_valid(container):
+		return -1.0
 	if is_instance_valid(container.get_manager()) and container.get_manager().underside_thickness != -1.0:
 		return container.get_manager().underside_thickness
 	return -1.0

@@ -191,20 +191,16 @@ func do_full_refresh() -> void:
 	if not is_configured():
 		return
 	configure_road_update_signal()
-	var restart_geo_off: Array[RoadContainer] = []
-	var init_auto_refresh: bool = auto_refresh
 	for _container in road_manager.get_containers():
 		_container = _container as RoadContainer
 
 		_mutex.lock()
 		if not _container.create_geo:
-			init_auto_refresh = false
 			_container.create_geo = true
 			_container.rebuild_segments(true)
-			init_auto_refresh = init_auto_refresh
-			restart_geo_off.append(_container)
+			# Turned off again after the refresh in _physics_process
+			_container_unset_geo.append(_container)
 
-		#var mesh_parents: Array = []
 		_next_refresh_parents += _container.get_intersections()
 		_next_refresh_parents += _container.get_segments() # Always add RoadSegments last
 		_undoredo_full_refresh_pending = true

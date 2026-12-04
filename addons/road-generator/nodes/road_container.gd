@@ -187,7 +187,8 @@ const RoadMaterial = preload("res://addons/road-generator/resources/road_texture
 @export var edge_containers: Array[NodePath]
 ## Considered private, not meant for editor or script interaction.[br][br]
 ##
-## Node paths within other containers, relative to the *target* container (not self here)
+## Paths to RoadPoints within other containers, relative to this container (self), so
+## the editor updates them on rename
 @export var edge_rp_targets: Array[NodePath]
 ## Considered private, not meant for editor or script interaction.[br][br]
 ##
@@ -288,6 +289,8 @@ func _exit_tree():
 func _get_configuration_warnings() -> PackedStringArray:
 	var warnstr
 
+	if not is_inside_tree():
+		return [] # Editor asks replaced instances too, like after toggling editable children
 	if get_tree().get_edited_scene_root() != self:
 		var any_manager := false
 		var _last_par = get_parent()
@@ -703,7 +706,7 @@ func get_connected_edges() -> Array:
 		var target_cont: RoadContainer = get_node_or_null(edge_containers[idx])
 		if not target_cont:
 			continue
-		var target: RoadPoint = target_cont.get_node_or_null(edge_rp_targets[idx])
+		var target: RoadPoint = get_node_or_null(edge_rp_targets[idx])
 		if target and edge:
 			# Edge is already connected
 			rp_edges.append([edge, target, target_cont])
@@ -796,7 +799,7 @@ func validate_edges(autofix: bool = false) -> bool:
 				_invalidate_edge(_idx, autofix, "edge_container reference not valid")
 				continue
 
-			var tg_node = cont.get_node_or_null(target_pt)
+			var tg_node = get_node_or_null(target_pt)
 			if not is_instance_valid(tg_node):
 				is_valid = false
 				_invalidate_edge(_idx, autofix, "edge_rp_target reference not valid")
@@ -809,6 +812,8 @@ func validate_edges(autofix: bool = false) -> bool:
 			var tg_ready = is_instance_valid(tg_node.container) and tg_node.container.is_node_ready()
 			var this_ready = is_instance_valid(this_pt.container) and this_pt.container.is_node_ready()
 			if not tg_ready or not this_ready:
+				continue
+			if not tg_node.is_inside_tree() or not this_pt.is_inside_tree():
 				continue
 
 			# check they occupy the same position / size / etc
@@ -941,6 +946,7 @@ func remove_segment(seg:RoadSegment) -> void:
 		#print("Did NOT signal for the removal here", seg)
 		return
 	seg.clear_lane_segments()
+	seg.clear_edge_curves()
 	var id := seg.get_id()
 	seg.queue_free()
 	segid_map.erase(id)
@@ -1131,7 +1137,7 @@ func update_lane_edge_connections() -> void:
 		var target_cont: RoadContainer = get_node_or_null(edge_containers[idx])
 		if not is_instance_valid(edge) or not is_instance_valid(target_cont):
 			continue
-		var target: RoadPoint = target_cont.get_node_or_null(edge_rp_targets[idx])
+		var target: RoadPoint = get_node_or_null(edge_rp_targets[idx])
 		if not is_instance_valid(target):
 			continue
 		var reach: float = edge.get_width_without_shoulders() / 2.0 + edge.lane_width
@@ -1275,12 +1281,11 @@ func on_point_update(node:RoadGraphNode, low_poly:bool) -> void:
 		point.prior_seg.is_dirty = true
 		point.prior_seg.call_deferred("check_rebuild")
 		segs_updated.append(point.prior_seg)  # Track an updated RoadSegment
-	elif point.get_node_or_null(point.prior_pt_init) and point.get_node_or_null(point.prior_pt_init).visible:
-		var prior = point.get_node_or_null(point.prior_pt_init)
-		if not is_instance_valid(prior):
-			push_warning("Auto-cleared invalid prior_pt_init %s on %s" % [point.prior_pt_init, point.name])
-			point.prior_pt_init = ^""
-		elif prior.has_method("is_road_point"):  # ie skip road container.
+	else:
+		var prior := _get_local_graph_node(point, point.prior_pt_init)
+		if not is_instance_valid(prior) or not prior.visible:
+			pass
+		elif prior is RoadPoint:
 			res = _process_seg(prior, point, use_lowpoly)
 			if res[0] == true:
 				segs_updated.append(res[1])  # Track an updated RoadSegment
@@ -1296,12 +1301,11 @@ func on_point_update(node:RoadGraphNode, low_poly:bool) -> void:
 		point.next_seg.is_dirty = true
 		point.next_seg.call_deferred("check_rebuild")
 		segs_updated.append(point.next_seg)  # Track an updated RoadSegment
-	elif point.get_node_or_null(point.next_pt_init) and point.get_node_or_null(point.next_pt_init).visible:
-		var next = point.get_node_or_null(point.next_pt_init)
-		if not is_instance_valid(next):
-			push_warning("Auto-cleared invalid next_pt_init %s on %s" % [point.next_pt_init, point.name])
-			point.next_pt_init = ^""
-		elif next.has_method("is_road_point"):  # ie skip road container.
+	else:
+		var next := _get_local_graph_node(point, point.next_pt_init)
+		if not is_instance_valid(next) or not next.visible:
+			pass
+		elif next is RoadPoint:
 			res = _process_seg(point, next, use_lowpoly)
 			if res[0] == true:
 				segs_updated.append(res[1])  # Track an updated RoadSegment
@@ -1391,16 +1395,8 @@ func rebuild_segments(clear_existing := false):
 	for obj in get_roadpoints():
 		var pt:RoadPoint = obj
 
-		var prior_pt
-		var next_pt
-		if pt.prior_pt_init:
-			prior_pt = pt.get_node_or_null(pt.prior_pt_init)
-			if not is_instance_valid(prior_pt) or not prior_pt is RoadGraphNode:
-				prior_pt = null
-		if pt.next_pt_init:
-			next_pt = pt.get_node_or_null(pt.next_pt_init)
-			if not is_instance_valid(next_pt) or not next_pt is RoadGraphNode:
-				next_pt = null
+		var prior_pt := _get_local_graph_node(pt, pt.prior_pt_init)
+		var next_pt := _get_local_graph_node(pt, pt.next_pt_init)
 
 		if not prior_pt and not next_pt:
 			push_warning("Road point %s/%s not connected to anything yet" % [pt.get_parent().name, pt.name])
@@ -1416,6 +1412,12 @@ func rebuild_segments(clear_existing := false):
 			if res[0] == true:
 				rebuilt += 1
 				signal_rebuilt.append(res[1])
+
+	# Edge curves are saved with the scene, so a segment gone while unloaded leaves them behind
+	for pt in get_roadpoints():
+		var has_segment := pt.get_children().any(func(ch): return ch is RoadSegment and not ch.is_queued_for_deletion())
+		if not has_segment:
+			RoadSegment.clear_edge_curves_under(pt)
 
 	for _inter in get_intersections():
 		var inter:RoadIntersection = _inter
@@ -1442,6 +1444,22 @@ func rebuild_segments(clear_existing := false):
 ## Callback from a modification of a RoadSegment object.
 func segment_rebuild(road_segment:RoadSegment):
 	road_segment.check_rebuild()
+
+
+## Resolve a prior_pt_init or next_pt_init path to a RoadPoint or RoadIntersection
+## of this container
+func _get_local_graph_node(pt: RoadPoint, path: NodePath) -> RoadGraphNode:
+	if path.is_empty():
+		return null
+	var node := pt.get_node_or_null(path) as RoadGraphNode
+	if not is_instance_valid(node):
+		return null
+	if node.get_parent() != self:
+		# Like after moving a RoadPoint to another container in the scene dock
+		push_warning("%s/%s path %s leaves the container, reconnect it as a container connection" % [
+			name, pt.name, path])
+		return null
+	return node
 
 
 ## Create a new road segment based on input prior and next RoadPoints.

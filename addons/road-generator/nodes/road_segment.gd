@@ -213,6 +213,8 @@ func check_rebuild() -> bool:
 		return false
 	if not is_instance_valid(start_point) or not is_instance_valid(end_point):
 		return false
+	if not start_point.is_inside_tree() or not end_point.is_inside_tree():
+		return false # Global transforms would read as the origin
 
 	if _start_flip:
 		start_point.prior_seg = self
@@ -723,7 +725,11 @@ func clear_lane_segments(ignore_list: Array = []) -> void:
 
 ## Remove all edge curves attached to this RoadSegment
 func clear_edge_curves():
-	var _par = get_parent()
+	clear_edge_curves_under(get_parent())
+
+
+## Remove edge curves under a RoadPoint, like ones left by a removed segment
+static func clear_edge_curves_under(_par: Node) -> void:
 	for ch in _par.get_children():
 		if ch is Path3D and ch.name in [EDGE_R_NAME, EDGE_F_NAME, EDGE_C_NAME]:
 			for gch in ch.get_children():

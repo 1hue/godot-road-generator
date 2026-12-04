@@ -10,4 +10,10 @@ extends Node3D
 ## for typing reasons. As such, logic should remain to the strict minimum.
 
 
-var container:RoadContainer ## The managing container node for this node (direct parent).
+## Managing container (direct parent). Null until ready - setters use that to
+## skip updates during scene load
+var container: RoadContainer:
+	get:
+		if not is_node_ready():
+			return null
+		return get_parent() as RoadContainer

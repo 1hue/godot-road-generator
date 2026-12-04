@@ -520,7 +520,7 @@ func instance_container(new_rc: RoadContainer, new_transform: Transform3D) -> vo
 		return
 	var parent:Node3D = t_manager
 
-	undo_redo.create_action("Add RoadScene (%s)" % new_rc.name)
+	undo_redo.create_action("Add RoadScene (%s)" % new_rc.name, 0, _edi.get_edited_scene_root())
 
 	undo_redo.add_do_reference(new_rc)
 	undo_redo.add_do_method(parent, "add_child", new_rc, true)
@@ -554,7 +554,7 @@ func _create_container_pressed() -> void:
 	var init_sel := get_selected_node()
 	# if init_sel is RoadPoint: and is an "edge" roadpoint,
 
-	undo_redo.create_action("Add RoadContainer")
+	undo_redo.create_action("Add RoadContainer", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_method(self, "_create_road_container_do", t_manager, init_sel)
 	undo_redo.add_undo_method(self, "_create_road_container_undo", t_manager, init_sel)
 	undo_redo.commit_action()
@@ -603,6 +603,11 @@ func _add_next_rp_on_click(pos: Vector3, nrm: Vector3, selection: Node, auto_con
 		push_error("Invalid selection selection, not valid node")
 		return
 
+	if selection is RoadPoint and selection.container.is_subscene():
+		# Saved scene children aren't saved from here, so the road goes in a new container
+		extend_from_subscene_edge(selection, pos, nrm)
+		return
+
 	var parent: Node
 	var _sel: Node
 	var add_container = false
@@ -638,7 +643,7 @@ func _add_next_rp_on_click(pos: Vector3, nrm: Vector3, selection: Node, auto_con
 		push_error("Invalid selection context, need RoadContainer parent")
 		return
 
-	undo_redo.create_action("Add next RoadPoint")
+	undo_redo.create_action("Add next RoadPoint", 0, _edi.get_edited_scene_root())
 	if handle_mag > 0:
 		subaction_set_handle_mag(_sel, mag_dir, handle_mag, undo_redo)
 	if selection is RoadPoint and not selection.is_next_connected() and not selection.is_prior_connected():
@@ -654,6 +659,60 @@ func _add_next_rp_on_click(pos: Vector3, nrm: Vector3, selection: Node, auto_con
 		undo_redo.add_do_method(self, "_call_update_edges", parent)
 		undo_redo.add_undo_method(self, "_call_update_edges", parent)
 	undo_redo.add_undo_method(self, "_add_next_rp_on_click_undo", pos, _sel, parent, next_rp)
+
+	undo_redo.commit_action()
+
+
+## Start a road at an open edge of a saved scene container, like a prefab intersection, in a
+## new container connected to that edge, then add the next RoadPoint towards pos
+func extend_from_subscene_edge(edge_rp: RoadPoint, pos: Vector3, nrm: Vector3) -> void:
+	if edge_rp.terminated:
+		push_warning("RoadPoint %s is terminated, nothing can connect to it" % edge_rp.name)
+		return
+	var open_dir: RoadPoint.PointInit
+	if not edge_rp.is_prior_connected():
+		open_dir = RoadPoint.PointInit.PRIOR
+	elif not edge_rp.is_next_connected():
+		open_dir = RoadPoint.PointInit.NEXT
+	else:
+		push_warning("RoadPoint %s is already connected on both sides" % edge_rp.name)
+		return
+	# New point sits on the edge facing the same way, so its other side faces into the saved scene
+	var inward_dir := RoadPoint.PointInit.NEXT if open_dir == RoadPoint.PointInit.PRIOR else RoadPoint.PointInit.PRIOR
+
+	var undo_redo = get_undo_redo()
+	var scene_root := _edi.get_edited_scene_root()
+	var editor_selected: Array = _edi.get_selection().get_selected_nodes()
+	var new_cont_parent: Node = edge_rp.container.get_parent()
+	var new_cont := RoadContainer.new()
+	new_cont.name = "Road_001"
+	var cont_transform: Transform3D = edge_rp.container.global_transform
+	cont_transform.origin = edge_rp.global_position
+	var start_rp := RoadPoint.new()
+	start_rp.name = edge_rp.name
+	start_rp.copy_settings_from(edge_rp, false)
+	var next_rp := RoadPoint.new()
+
+	undo_redo.create_action("Extend road from saved scene", 0, scene_root)
+	undo_redo.add_do_reference(new_cont)
+	undo_redo.add_do_reference(start_rp)
+	undo_redo.add_do_reference(next_rp)
+	undo_redo.add_do_method(new_cont_parent, "add_child", new_cont, true)
+	undo_redo.add_do_method(new_cont, "set_owner", scene_root)
+	undo_redo.add_do_property(new_cont, "global_transform", cont_transform)
+	undo_redo.add_do_method(new_cont, "add_child", start_rp, true)
+	undo_redo.add_do_method(start_rp, "set_owner", scene_root)
+	undo_redo.add_do_property(start_rp, "global_transform", edge_rp.global_transform)
+	undo_redo.add_do_method(self, "_call_update_edges", new_cont)
+	undo_redo.add_do_method(start_rp, "connect_container", inward_dir, edge_rp, open_dir)
+	undo_redo.add_do_method(self, "_add_next_rp_on_click_do", pos, nrm, start_rp, new_cont, 0.0, next_rp)
+	undo_redo.add_do_method(self, "_call_update_edges", new_cont)
+
+	undo_redo.add_undo_method(self, "_add_next_rp_on_click_undo", pos, start_rp, new_cont, next_rp)
+	undo_redo.add_undo_method(start_rp, "disconnect_container", inward_dir, open_dir)
+	undo_redo.add_undo_method(new_cont, "remove_child", start_rp)
+	undo_redo.add_undo_method(new_cont_parent, "remove_child", new_cont)
+	undo_redo.add_undo_method(self, "set_selection_list", editor_selected)
 
 	undo_redo.commit_action()
 
@@ -678,11 +737,10 @@ func _add_and_connect_rp(rp_rc: RoadContainer, connect_rp: RoadPoint) -> void:
 	var undo_redo = get_undo_redo()
 	var init_sel := get_selected_node()
 
-	var pos: Vector3 = connect_rp.global_transform.origin
-	var nrm: Vector3 = connect_rp.global_rotation
 	var new_rp := RoadPoint.new()
+	new_rp.name = connect_rp.name
 
-	undo_redo.create_action("Add and connect RoadPoint")
+	undo_redo.create_action("Add and connect RoadPoint", 0, _edi.get_edited_scene_root())
 
 	undo_redo.add_do_reference(new_rp)
 	undo_redo.add_do_method(rp_rc, "add_child", new_rp, true)
@@ -692,7 +750,7 @@ func _add_and_connect_rp(rp_rc: RoadContainer, connect_rp: RoadPoint) -> void:
 	undo_redo.add_do_method(new_rp, "connect_container", this_dir, connect_rp, target_dir)
 	undo_redo.add_do_method(self, "set_selection", new_rp)
 
-	#undo_redo.add_undo_method(new_rp, "disconnect_container", this_dir, target_dir)
+	undo_redo.add_undo_method(new_rp, "disconnect_container", this_dir, target_dir)
 	undo_redo.add_undo_method(rp_rc, "remove_child", new_rp)
 	undo_redo.add_undo_method(self, "set_selection", init_sel)
 
@@ -713,17 +771,18 @@ func _add_next_rp_on_click_do(pos: Vector3, nrm: Vector3, selection: Node, paren
 	if selection is RoadPoint:
 		next_rp.name = selection.name # TODO: increment
 
-		if selection.prior_pt_init and selection.next_pt_init:
+		# Connected counts container connections too, so a road never extends from a joined side
+		if selection.is_prior_connected() and selection.is_next_connected():
 			parent.add_child(next_rp)
 			adding_to_next = true #??
 			# Both populated (assume valid), so place this as disconnected.
 			# TOOD in future: turn these all into an intersection?
 			# or make it a sort of "add point in middle" situation? ie somehwere
 			# along the curve of the existing road.
-		elif selection.prior_pt_init:
+		elif selection.is_prior_connected():
 			selection.add_road_point(next_rp, RoadPoint.PointInit.NEXT)
 			adding_to_next = true
-		elif selection.next_pt_init:
+		elif selection.is_next_connected():
 			selection.add_road_point(next_rp, RoadPoint.PointInit.PRIOR)
 			adding_to_next = false
 		else:
@@ -886,7 +945,7 @@ func _connect_rp_on_click(rp_a, rp_b):
 	var inter_container: bool = rp_a.container != rp_b.container
 
 	if inter_container:
-		undo_redo.create_action("Connect RoadContainers")
+		undo_redo.create_action("Connect RoadContainers", 0, _edi.get_edited_scene_root())
 		var add_point = false
 		var new_rp = null # new one we might be adding
 		var parent = null
@@ -964,7 +1023,7 @@ func _connect_rp_on_click(rp_a, rp_b):
 			undo_redo.add_do_method(rp_a, "connect_container", from_dir, rp_b, target_dir)
 			undo_redo.add_undo_method(rp_a, "disconnect_container", from_dir, target_dir)
 	else:
-		undo_redo.create_action("Connect RoadPoints")
+		undo_redo.create_action("Connect RoadPoints", 0, _edi.get_edited_scene_root())
 		subaction_set_handle_mag(rp_a, from_dir, mag_a, undo_redo)
 		subaction_set_handle_mag(rp_b, target_dir, mag_b, undo_redo)
 		undo_redo.add_do_method(rp_a, "connect_roadpoint", from_dir, rp_b, target_dir)
@@ -1004,7 +1063,7 @@ func _disconnect_rp_on_click(rp_a, rp_b, init_trans: Array[Transform3D] = []):
 	# Finally, determine if we are doing a intra- or inter-RoadContainer
 	var inter_container: bool = rp_a.container != rp_b.container
 
-	undo_redo.create_action("Disconnect RoadPoints")
+	undo_redo.create_action("Disconnect RoadPoints", 0, _edi.get_edited_scene_root())
 	if inter_container:
 		undo_redo.add_do_method(rp_a, "disconnect_container", from_dir, target_dir)
 		undo_redo.add_undo_method(rp_a, "connect_container", from_dir, rp_b, target_dir)
@@ -1022,7 +1081,7 @@ func _disconnect_rp_on_click(rp_a, rp_b, init_trans: Array[Transform3D] = []):
 
 func add_roadcontainer_and_roadpoint(manager: RoadManager, pos: Vector3, nrm: Vector3) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Create RoadContainer and RoadPoint")
+	undo_redo.create_action("Create RoadContainer and RoadPoint", 0, _edi.get_edited_scene_root())
 	var container := RoadContainer.new()
 	var rp := RoadPoint.new()
 
@@ -1068,7 +1127,7 @@ func convert_to_intersection_with_new_branch(rp_init: RoadPoint, rp_branch: Road
 		push_error("Source RoadPoints don't belong to the same RoadContainer")
 		return
 
-	undo_redo.create_action("Create intersection", 0, null, false) # if last arg=true -> backwards undo
+	undo_redo.create_action("Create intersection", 0, _edi.get_edited_scene_root(), false) # if last arg=true -> backwards undo
 	var inter = subaction_create_intersection(rp_init, rp_branch, undo_redo)
 	undo_redo.add_do_method(rp_init.container, "rebuild_segments", false)
 	undo_redo.add_undo_method(rp_init.container, "rebuild_segments", false)
@@ -1084,7 +1143,7 @@ func convert_to_intersection_with_new_branch(rp_init: RoadPoint, rp_branch: Road
 func convert_to_intersection_with_new_roadpoint(rp_init: RoadPoint, pos: Vector3, nrm: Vector3) -> void:
 	var undo_redo = get_undo_redo()
 
-	undo_redo.create_action("Create intersection and new RoadPoint")
+	undo_redo.create_action("Create intersection and new RoadPoint", 0, _edi.get_edited_scene_root())
 
 	var rp := RoadPoint.new()
 	rp.name = rp.increment_name("RP_001")
@@ -1130,7 +1189,7 @@ func add_and_connect_rp_to_intersection(inter: RoadIntersection, pos: Vector3, n
 
 	var rp := RoadPoint.new()
 
-	undo_redo.create_action("Branch new RoadPoint from RoadIntersection")
+	undo_redo.create_action("Branch new RoadPoint from RoadIntersection", 0, _edi.get_edited_scene_root())
 
 	rp.name = rp.increment_name("RP_001")
 	undo_redo.add_do_method(inter.container, "add_child", rp, true)
@@ -1169,7 +1228,7 @@ func connect_rp_to_intersection(inter: RoadIntersection, rp: RoadPoint) -> void:
 	var same_cont := inter.container == rp.container
 
 	if same_cont:
-		undo_redo.create_action("Connect RoadPoint to RoadIntersection")
+		undo_redo.create_action("Connect RoadPoint to RoadIntersection", 0, _edi.get_edited_scene_root())
 		subaction_add_branch(inter, rp, undo_redo)
 		undo_redo.add_do_method(self, "_call_update_edges", inter.container)
 		undo_redo.add_undo_method(self, "_call_update_edges", inter.container)
@@ -1185,7 +1244,8 @@ func connect_rp_to_intersection(inter: RoadIntersection, rp: RoadPoint) -> void:
 			return
 		var newrp_to_rp_dir := RoadPoint.PointInit.PRIOR if rp_to_newrp_dir == RoadPoint.PointInit.NEXT else RoadPoint.PointInit.NEXT
 
-		undo_redo.create_action("Connect RoadPoint to RoadIntersection with new cross-container RoadPoint")
+		undo_redo.create_action(
+				"Connect RoadPoint to RoadIntersection with new cross-container RoadPoint", 0, _edi.get_edited_scene_root())
 
 		var new_rp := RoadPoint.new()
 		new_rp.copy_settings_from(rp)
@@ -1238,7 +1298,7 @@ func bridge_rps_with_new_container(rpa: RoadPoint, rpb: RoadPoint) -> void:
 
 	# Action setup
 
-	undo_redo.create_action("Bridge RoadPoints with new RoadContainer")
+	undo_redo.create_action("Bridge RoadPoints with new RoadContainer", 0, _edi.get_edited_scene_root())
 
 	undo_redo.add_do_method(new_cont_parent, "add_child", new_cont, true)
 	undo_redo.add_do_method(new_cont, "set_owner", new_cont_parent.owner)
@@ -1326,7 +1386,7 @@ func snap_container_to_road_point(sel_rp:RoadPoint, tgt_rp:RoadPoint, initial_tr
 	var sel_dir:int = res[1]
 	var tgt_dir:int = res[2]
 
-	undo_redo.create_action("Snap RoadContainer to RoadPoint")
+	undo_redo.create_action("Snap RoadContainer to RoadPoint", 0, _edi.get_edited_scene_root())
 
 	undo_redo.add_do_property(container, "global_transform", tgt_transform)
 	undo_redo.add_do_method(sel_rp, "connect_container", sel_dir, tgt_rp, tgt_dir)
@@ -1343,7 +1403,7 @@ func unsnap_container(container: RoadContainer, initial_trans: Array[Transform3D
 	var current_transform := container.global_transform
 	container.update_edges() # Force current, to workaround some bad states seen
 
-	undo_redo.create_action("Unsnap RoadContainer connections")
+	undo_redo.create_action("Unsnap RoadContainer connections", 0, _edi.get_edited_scene_root())
 
 	for idx in container.edge_rp_locals.size():
 		var local_rp: RoadPoint = container.get_node_or_null(container.edge_rp_locals[idx])
@@ -1351,7 +1411,7 @@ func unsnap_container(container: RoadContainer, initial_trans: Array[Transform3D
 		var other_cont: RoadContainer = container.get_node_or_null(container.edge_containers[idx])
 		if not is_instance_valid(other_cont):
 			continue # Empty slot
-		var other_rp: RoadPoint = other_cont.get_node_or_null(container.edge_rp_targets[idx])
+		var other_rp: RoadPoint = container.get_node_or_null(container.edge_rp_targets[idx])
 		var other_dir: int = container.edge_rp_target_dirs[idx]
 		if not is_instance_valid(other_rp):
 			continue
@@ -1366,7 +1426,7 @@ func unsnap_container(container: RoadContainer, initial_trans: Array[Transform3D
 		var other_cont: RoadContainer = container.get_node_or_null(container.edge_containers[idx])
 		if not is_instance_valid(other_cont):
 			continue
-		var other_rp: RoadPoint = other_cont.get_node_or_null(container.edge_rp_targets[idx])
+		var other_rp: RoadPoint = container.get_node_or_null(container.edge_rp_targets[idx])
 		var other_dir: int = container.edge_rp_target_dirs[idx]
 		if not is_instance_valid(other_rp):
 			continue
@@ -1384,7 +1444,7 @@ func disconnect_rp_from_intersection(inter: RoadIntersection, rp: RoadPoint) -> 
 		push_error("RoadPoint not already connected to RoadIntersection")
 		return
 
-	undo_redo.create_action("Connect RoadPoint to RoadIntersection")
+	undo_redo.create_action("Disconnect RoadPoint from RoadIntersection", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_method(inter, "remove_branch", rp)
 	undo_redo.add_undo_method(inter, "add_branch", rp)
 	undo_redo.add_do_method(self, "_call_update_edges", inter.container)
@@ -1395,7 +1455,7 @@ func disconnect_rp_from_intersection(inter: RoadIntersection, rp: RoadPoint) -> 
 
 func delete_roadpoint(rp: RoadPoint) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Delete RoadPoint")
+	undo_redo.create_action("Delete RoadPoint", 0, _edi.get_edited_scene_root())
 	subaction_delete_roadpoint(rp, false, undo_redo)
 	undo_redo.add_do_method(rp.container, "rebuild_segments", false)
 	undo_redo.add_undo_method(rp.container, "rebuild_segments", false)
@@ -1417,7 +1477,7 @@ func delete_roadpoint(rp: RoadPoint) -> void:
 
 func dissolve_roadpoint(rp: RoadPoint) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Dissolve RoadPoint")
+	undo_redo.create_action("Dissolve RoadPoint", 0, _edi.get_edited_scene_root())
 	subaction_delete_roadpoint(rp, true, undo_redo)
 	undo_redo.add_do_method(rp.container, "rebuild_segments", false)
 	undo_redo.add_undo_method(rp.container, "rebuild_segments", false)
@@ -1439,7 +1499,7 @@ func dissolve_roadpoint(rp: RoadPoint) -> void:
 
 func delete_intersection(inter: RoadIntersection) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Delete RoadIntersection")
+	undo_redo.create_action("Delete RoadIntersection", 0, _edi.get_edited_scene_root())
 	subaction_delete_intersection(inter, undo_redo)
 	var editor_selected:Array = _edi.get_selection().get_selected_nodes()
 	if editor_selected == [inter]:
@@ -1452,7 +1512,7 @@ func delete_intersection(inter: RoadIntersection) -> void:
 
 func dissolve_intersection(inter: RoadIntersection) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Dissolve RoadIntersection")
+	undo_redo.create_action("Dissolve RoadIntersection", 0, _edi.get_edited_scene_root())
 	subaction_dissolve_intersection(inter, undo_redo)
 	var editor_selected:Array = _edi.get_selection().get_selected_nodes()
 	if editor_selected == [inter]:
@@ -1465,7 +1525,7 @@ func dissolve_intersection(inter: RoadIntersection) -> void:
 
 func delete_roadcontainer(container: RoadContainer) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Delete RoadContainer")
+	undo_redo.create_action("Delete RoadContainer", 0, _edi.get_edited_scene_root())
 	subaction_delete_roadcontainer(container, undo_redo)
 	var editor_selected:Array = _edi.get_selection().get_selected_nodes()
 	if editor_selected == [container]:
@@ -1491,7 +1551,7 @@ func make_roadlanes_editable_from_selection() -> void:
 ## graph_nodes: Should be RoadGraphNode but can't type due to lack of covariants
 func make_roadlanes_editable_action(graph_nodes: Array) -> void:
 	var undo_redo = get_undo_redo()
-	undo_redo.create_action("Make RoadLanes Editable")
+	undo_redo.create_action("Make RoadLanes Editable", 0, _edi.get_edited_scene_root())
 
 	for parent in graph_nodes:
 		var segs: Array[RoadSegment] = []
@@ -1553,7 +1613,7 @@ func add_and_configure_terrain3d_connector() -> void:
 	if is_instance_valid(terrain_node):
 		connector.terrain = terrain_node
 
-	undo_redo.create_action("Add RoadTerrain3DConnector")
+	undo_redo.create_action("Add RoadTerrain3DConnector", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_method(target_parent, "add_child", connector, true)
 	if is_instance_valid(manager):
 		undo_redo.add_do_method(target_parent, "move_child", connector, 0)
@@ -2048,7 +2108,7 @@ func subaction_flip_roadpoint(rp: RoadPoint, undo_redo:EditorUndoRedoManager) ->
 			for _idx in range(len(other_cont.edge_rp_target_dirs)):
 				if other_cont.get_node_or_null(other_cont.edge_containers[_idx]) != rp.container:
 					continue
-				if rp.container.get_node_or_null(other_cont.edge_rp_targets[_idx]) == rp:
+				if other_cont.get_node_or_null(other_cont.edge_rp_targets[_idx]) == rp:
 					edge_rp_target_dirs_new[_idx] = 0 if edge_rp_target_dirs_new[_idx] == 1 else 1
 			undo_redo.add_do_property(other_cont, "edge_rp_target_dirs", edge_rp_target_dirs_new)
 			undo_redo.add_undo_property(other_cont, "edge_rp_target_dirs", edge_rp_target_dirs_old)
@@ -2070,7 +2130,7 @@ func _create_roadpoint_pressed() -> void:
 
 	var selected_node := get_selected_node()
 
-	undo_redo.create_action("Add RoadPoint")
+	undo_redo.create_action("Add RoadPoint", 0, _edi.get_edited_scene_root())
 	if selected_node is RoadContainer:
 		var editor_selected:Array = _edi.get_selection().get_selected_nodes()
 		var rp := RoadPoint.new()
@@ -2141,7 +2201,7 @@ func _create_2x2_road_pressed() -> void:
 		push_error("Connected RoadContainer is not valid")
 		return
 
-	undo_redo.create_action("Add 2x2 road segment")
+	undo_redo.create_action("Add 2x2 road segment", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_method(self, "_create_2x2_road_do", t_container, false)
 	undo_redo.add_undo_method(self, "_create_2x2_road_undo", t_container, false)
 	undo_redo.add_do_method(t_container, "update_edges")
@@ -2348,7 +2408,7 @@ func _instance_gltf_in_place(container:RoadContainer, export_file: String) -> vo
 
 	var undo_redo := get_undo_redo()
 
-	undo_redo.create_action("Replace road geo with instance")
+	undo_redo.create_action("Replace road geo with instance", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_reference(glb_model)
 	undo_redo.add_do_method(container, "add_child", glb_model, true)
 	undo_redo.add_do_method(glb_model, "set_owner", owner)
@@ -2395,7 +2455,7 @@ func _create_lane_pressed() -> void:
 		push_error("No valid parent node selected to add RoadLane to")
 		return
 
-	undo_redo.create_action("Add RoadLane")
+	undo_redo.create_action("Add RoadLane", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_method(self, "_create_lane_do", target_parent)
 	undo_redo.add_undo_method(self, "_create_lane_undo", target_parent)
 	undo_redo.commit_action()
@@ -2458,7 +2518,7 @@ func _create_lane_agent_pressed() -> void:
 	agent.name = "RoadLaneAgent"
 	var editor_selected:Array = _edi.get_selection().get_selected_nodes()
 
-	undo_redo.create_action("Add RoadLaneAgent")
+	undo_redo.create_action("Add RoadLaneAgent", 0, _edi.get_edited_scene_root())
 	undo_redo.add_do_reference(agent)
 	undo_redo.add_do_method(target_parent, "add_child", agent, true)
 	undo_redo.add_do_method(agent, "set_owner", get_tree().get_edited_scene_root())

@@ -17,6 +17,7 @@ enum HintState {
 	SNAP, ## Snap the source to the target, action should keep track of initial transforms
 	UNSNAP, ## User is pulling 2+ elements apart, shoudl keep track of initial transforms
 	CREATE_RP, ## Add a new node such as a RoadPoint
+	ADD_AT_EDGE, ## Add a RoadPoint to the source container, joined to the target edge
 	CREATE_INTERSECTION, ## Construct an intersection
 	DISCONNECT, ## Disconnect source node from target node
 	DELETE, ## Only source nodes defined, not target
@@ -172,6 +173,9 @@ func forward_3d_draw_over_viewport(overlay: Control):
 			draw_hint_disconnect(overlay, "Unsnap")
 		HintState.CREATE_RP:
 			draw_hint_create_rp(overlay)
+		HintState.ADD_AT_EDGE:
+			_draw_mouse_label(overlay, Color.AQUA, "Add")
+			_draw_edges(overlay, Color.AQUA, false)
 		HintState.CREATE_INTERSECTION:
 			draw_hint_create_intersection(overlay)
 		HintState.DISCONNECT:
@@ -892,13 +896,13 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				var closest_filled:bool = closest_rp.is_prior_connected() and closest_rp.is_next_connected()
 				var closest_pos: Vector2 = camera.unproject_position(closest_rp.global_transform.origin)
 
+				var hover_connected := closest_rp in [rp_hover.get_prior_road_node(), rp_hover.get_next_road_node()]
 				if closest_rp == rp_hover:
 					pass
-				elif closest_filled:
-					var hover_connected := closest_rp in [rp_hover.get_prior_road_node(), rp_hover.get_next_road_node()]
+				elif closest_filled and hover_connected:
 					if closest_rp.container == rp_hover.container and closest_rp.container.is_subscene():
 						pass
-					elif hover_connected:
+					else:
 						hint_source_nodes.append(closest_rp)
 						hint_source_points.append(closest_pos)
 						hint_target_nodes.append(rp_hover)
@@ -906,10 +910,31 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 						_insert_edge_hint(closest_rp, camera)
 						_insert_edge_hint(rp_hover, camera)
 						hinting = HintState.DISCONNECT
-				elif not rp_hover_filled and not closest_filled:
-					if closest_rp.container == rp_hover.container and selection.is_subscene():
+				elif rp_hover_filled:
+					pass
+				elif not selection.is_subscene():
+					# Open end of this container near the hovered point, else start a new stretch on it
+					var open_rp: RoadPoint = selection.get_closest_edge_road_point(rp_hover.global_position, rp_hover)
+					var in_reach := is_instance_valid(open_rp) and (
+							open_rp.global_position.distance_to(rp_hover.global_position) <= snap_threshold)
+					if in_reach:
+						hint_source_nodes.append(open_rp)
+						hint_source_points.append(camera.unproject_position(open_rp.global_position))
+						hint_target_nodes.append(rp_hover)
+						hint_target_points.append(rp_hover_pos)
+						_insert_edge_hint(open_rp, camera)
+						_insert_edge_hint(rp_hover, camera)
+						hinting = HintState.CONNECT
+					elif rp_hover.container != selection:
+						hint_source_nodes.append(selection)
+						hint_target_nodes.append(rp_hover)
+						hint_target_points.append(rp_hover_pos)
+						_insert_edge_hint(rp_hover, camera)
+						hinting = HintState.ADD_AT_EDGE
+				elif not closest_filled:
+					if closest_rp.container == rp_hover.container:
 						pass # can't can't modify internals of subscene container
-					elif selection.is_subscene():
+					else:
 						if rp_hover.container.is_subscene():
 							# Add a new container with two roadpoints + a connection
 							hint_source_nodes.append(rp_hover)
@@ -928,19 +953,19 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 							_insert_edge_hint(closest_rp, camera)
 							_insert_edge_hint(rp_hover, camera)
 							hinting = HintState.CONNECT
-					else:
-						# Add node as child of this container
-						hint_source_nodes.append(closest_rp)
-						hint_source_points.append(closest_pos)
-						hint_target_nodes.append(rp_hover)
-						hint_target_points.append(rp_hover_pos)
-						_insert_edge_hint(closest_rp, camera)
-						_insert_edge_hint(rp_hover, camera)
-						hinting = HintState.CONNECT
 			elif selection.is_subscene():
-				# TODO: In future, could also suggest connecting to closest edge
-				hint_source_nodes.append(selection.get_manager())
-				hint_source_points.append(camera.unproject_position(selection.global_transform.origin))
+				# Extend from the open edge nearest the cursor, as children of saved scenes
+				# usually can't be selected
+				var edge_rp: RoadPoint = plg.get_nearest_edge_road_point(selection, camera, cursor)
+				var edge_open := is_instance_valid(edge_rp) and not (
+						edge_rp.is_prior_connected() and edge_rp.is_next_connected())
+				if edge_open:
+					hint_source_nodes.append(edge_rp)
+					hint_source_points.append(camera.unproject_position(edge_rp.global_transform.origin))
+					_insert_edge_hint(edge_rp, camera)
+				else:
+					hint_source_nodes.append(selection.get_manager())
+					hint_source_points.append(camera.unproject_position(selection.global_transform.origin))
 				hinting = HintState.CREATE_RP
 			else:
 				hint_source_nodes.append(selection)
@@ -1164,6 +1189,9 @@ func _perform_action(camera: Camera3D) -> int:
 			return INPUT_STOP
 		HintState.BRIDGE:
 			plg.bridge_rps_with_new_container(hint_source_nodes[0], hint_target_nodes[0])
+			return INPUT_STOP
+		HintState.ADD_AT_EDGE:
+			plg._add_and_connect_rp(hint_source_nodes[0], hint_target_nodes[0])
 			return INPUT_STOP
 		HintState.SNAP:
 			if hint_target_nodes[0] is RoadPoint: # really is a snapping of a RoadContainer
