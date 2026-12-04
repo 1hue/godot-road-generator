@@ -522,7 +522,6 @@ func _notification(what):
 			emit_transform(low_poly)
 
 
-## Remove segments to neighbours, with their lanes and edge curves
 func _remove_segments() -> void:
 	for seg in [prior_seg, next_seg]:
 		if not is_instance_valid(seg) or seg.is_queued_for_deletion():
@@ -675,7 +674,6 @@ func edge_index(dir: int) -> int:
 	return -1
 
 
-## Whether an open side connects to another container
 func is_edge_connected(dir: int) -> bool:
 	var idx := edge_index(dir)
 	return idx >= 0 and container.edge_containers[idx] != ^""

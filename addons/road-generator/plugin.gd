@@ -668,8 +668,6 @@ func _add_next_rp_on_click(pos: Vector3, nrm: Vector3, selection: Node, auto_con
 	undo_redo.commit_action()
 
 
-## Start a road at an open edge of a saved scene container, like a prefab intersection, in a
-## new container connected to that edge, then add the next RoadPoint towards pos
 func extend_from_subscene_edge(edge_rp: RoadPoint, pos: Vector3, nrm: Vector3) -> void:
 	if edge_rp.terminated:
 		push_warning("RoadPoint %s is terminated, nothing can connect to it" % edge_rp.name)
@@ -1144,9 +1142,7 @@ func convert_to_intersection_with_new_branch(rp_init: RoadPoint, rp_branch: Road
 	undo_redo.commit_action()
 
 
-## Replaces a RoadPoint in the middle of a road with a priority T-junction branching towards pos.
-## Points either side and the branch start sit just far enough out to fit the other road and
-## its corners. The branch stops at the junction, and gets selected to continue the side road
+## Priority T-junction branching towards pos, arms spaced to fit the crossing road and corners
 func convert_to_intersection_with_new_roadpoint(rp_init: RoadPoint, pos: Vector3) -> void:
 	# Below 30 degrees, the corners would reach far along the road
 	const MIN_BRANCH_SIN := 0.5
@@ -1216,7 +1212,6 @@ func convert_to_intersection_with_new_roadpoint(rp_init: RoadPoint, pos: Vector3
 	undo_redo.commit_action()
 
 
-## Swaps rp_init for the junction nodes, as set up by convert_to_intersection_with_new_roadpoint
 func do_create_junction(junction: Array) -> void:
 	var rp_init: RoadPoint = junction[0]
 	var prior_rp: RoadPoint = junction[1]
@@ -1281,7 +1276,6 @@ func undo_create_junction(junction: Array) -> void:
 	container.rebuild_segments(false)
 
 
-## Sets the prior or next point path without the connection autofix
 func set_point_init_unchecked(rp: RoadPoint, dir: int, path: NodePath) -> void:
 	rp._is_internal_updating = true
 	if dir == RoadPoint.PointInit.PRIOR:
@@ -1508,9 +1502,8 @@ func snap_container_to_road_point(sel_rp:RoadPoint, tgt_rp:RoadPoint, initial_tr
 	undo_redo.commit_action()
 
 
-## Join an open end RoadPoint to the open end it was dragged onto. Within one container the
-## dragged point goes and its neighbour connects to the target. Across containers it moves onto
-## the target and joins it
+## Within one container the dragged point goes and its neighbour joins the target, across
+## containers it moves onto the target
 func snap_road_point(rp: RoadPoint, target: RoadPoint) -> void:
 	var rp_dir := RoadPoint.PointInit.NEXT if rp.is_prior_connected() else RoadPoint.PointInit.PRIOR
 	var target_dir := RoadPoint.PointInit.NEXT if target.is_prior_connected() else RoadPoint.PointInit.PRIOR

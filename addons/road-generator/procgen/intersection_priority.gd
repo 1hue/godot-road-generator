@@ -2,28 +2,22 @@
 @icon("res://addons/road-generator/resources/road_intersection.png")
 class_name IntersectionPriority
 extends IntersectionNGon
-## Junction where a through road keeps right of way, like a T-junction. The two edges with
-## [member RoadPoint.traffic_control] NONE form the through road, with dashed lines between
-## its lanes. Side roads end at a stop line, and corners curve with shoulders like road segments.
-##
-## Falls back to the NGon mesh without exactly two such edges.
+## Junction where the two edges with [member RoadPoint.traffic_control] NONE keep right of way,
+## like a T-junction. Falls back to the NGon mesh without exactly two
 
 
 const RoadSegment = preload("res://addons/road-generator/nodes/road_segment.gd")
 
-## Texture column width in UV units
 const UV_COLUMN := 0.125
-## Column span with a dashed line at its end, starting in to skip the dash before it
+## Starts past the dash at the end of the column before
 const UV_DASHED := Vector2(0.26, 0.375)
-## Column span of plain asphalt
 const UV_PLAIN := Vector2(0.88, 0.995)
 const MAX_STRIP_LOOPS := 64
 const MAX_CORNER_LOOPS := 32
-## Prevents Z-fighting, matching segment undersides
+## Avoids Z-fighting, like segment undersides
 const MIN_THICKNESS := 0.001
 
 
-## Edge RoadPoint in intersection space, as seen driving into the junction
 class Arm:
 	var rp: RoadPoint
 	var facing: int
@@ -33,18 +27,16 @@ class Arm:
 	var right: Vector3
 	## Lane edges along right, ascending
 	var bounds := PackedFloat32Array()
-	## RoadPoint lane index of each lane between bounds
 	var lane_ids := PackedInt32Array()
-	## Left and right shoulder widths
+	## Left and right widths
 	var shoulder: Vector2
 	var gutter: Vector2
-	## Distance in from the RoadPoint to where the arm opens into the junction
+	## Distance in from the RoadPoint to the junction opening
 	var mouth := 0.0
 
 	func point(offset: float, along: float) -> Vector3:
 		return origin + right * offset + inward * along
 
-	## Side facing target, -1 for left or 1 for right
 	func side_toward(target: Vector3) -> int:
 		return 1 if (target - origin).dot(right) > 0.0 else -1
 
@@ -55,7 +47,6 @@ class Arm:
 		return shoulder.y if side > 0 else shoulder.x
 
 
-## Through road and the side road chains either side of it
 class Layout:
 	var arms: Array[Arm] = []
 	var first: int
@@ -66,12 +57,10 @@ class Layout:
 	var sides := PackedInt32Array()
 
 
-## Center line samples to offset rails from
 class Spine:
 	var pos := PackedVector3Array()
 	var right := PackedVector3Array()
 	var up := PackedVector3Array()
-	## Distance along, for texture V
 	var dist := PackedFloat32Array()
 
 	func add(point: Vector3, right_dir: Vector3, up_dir: Vector3) -> void:
@@ -83,7 +72,6 @@ class Spine:
 		right.append(right_dir)
 		up.append(up_dir)
 
-	## Rail at offsets along right, dropped along up
 	func rail(offsets: PackedFloat32Array, u: float, v_scale: float, drop := PackedFloat32Array()) -> Rail:
 		var result := Rail.new()
 		for i in range(pos.size()):
@@ -97,16 +85,14 @@ class Spine:
 		return result
 
 
-## Line of mesh points, with bands built between pairs
 class Rail:
 	var pts := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	var normals := PackedVector3Array()
-	## Road up, to drop the underside along
+	## Road up to drop the underside along, unlike normals on gutter slopes
 	var ups := PackedVector3Array()
 
 
-## Mesh surface of triangles facing along their normals
 class Builder:
 	var st := SurfaceTool.new()
 	## Triangle corners and road ups, to drop for the underside
@@ -131,7 +117,6 @@ class Builder:
 			corners.append(pts[i])
 			ups.append(road_ups[i])
 
-	## Quads between two rails
 	func band(a: Rail, b: Rail) -> void:
 		for i in range(a.pts.size() - 1):
 			var j := i + 1
@@ -167,7 +152,6 @@ func generate_mesh(intersection: Node3D, edges: Array[RoadPoint], container: Roa
 		top.st.set_material(material)
 	var mesh: ArrayMesh = top.st.commit()
 
-	# Underside only when every edge has a thickness, like the NGon mesh
 	var thickness := INF
 	for arm in layout.arms:
 		thickness = minf(thickness, arm.rp.get_thickness())
@@ -193,8 +177,7 @@ func get_warnings(intersection: Node3D, edges: Array[RoadPoint]) -> PackedString
 	return warnings
 
 
-## Room for a crossing road as wide as this one plus corner shoulders, and the stop row on side
-## roads
+## Room for a crossing road as wide as this one, corner shoulders and side road stop rows
 func get_min_distance_from_intersection_point(rp: RoadPoint) -> float:
 	var reach := rp.traffic_dir.size() * rp.lane_width / 2.0 \
 			+ maxf(rp.shoulder_width_l, rp.shoulder_width_r) + rp.gutter_profile.x
@@ -203,8 +186,7 @@ func get_min_distance_from_intersection_point(rp: RoadPoint) -> float:
 	return reach
 
 
-## Builds each edge curve from the edge to the previous edge along the junction outline, like
-## the NGon edge curves
+## Each edge curve runs from its edge to the previous edge, like the NGon ones
 func generate_edge_curves(intersection: Node3D, edges: Array[RoadPoint], container: RoadContainer) -> void:
 	var layout := build_layout(intersection, edges)
 	if not layout:
@@ -233,7 +215,6 @@ func generate_edge_curves(intersection: Node3D, edges: Array[RoadPoint], contain
 #region Layout
 # ------------------------------------------------------------------------------
 
-## Through road and side road chains, or null without a through road to build around
 func build_layout(intersection: Node3D, edges: Array[RoadPoint]) -> Layout:
 	var through := PackedInt32Array()
 	for i in range(edges.size()):
@@ -259,8 +240,7 @@ func build_layout(intersection: Node3D, edges: Array[RoadPoint]) -> Layout:
 		chain.append(ends[1])
 		layout.chains.append(chain)
 
-	# Sides from side road positions, else opposite the other chain. Clockwise edge order puts
-	# the first chain on the left of the first through edge
+	# Clockwise edge order puts the first chain left of the first through edge
 	var start := layout.arms[layout.first]
 	var found := PackedInt32Array([0, 0])
 	for c in range(2):
@@ -278,7 +258,6 @@ func build_layout(intersection: Node3D, edges: Array[RoadPoint]) -> Layout:
 	return layout
 
 
-## Arms in edge order, or empty when an edge isn't connected to the intersection
 func build_arms(intersection: Node3D, edges: Array[RoadPoint]) -> Array[Arm]:
 	var arms: Array[Arm] = []
 	var to_local: Transform3D = intersection.transform.affine_inverse()
@@ -298,8 +277,7 @@ func build_arms(intersection: Node3D, edges: Array[RoadPoint]) -> Array[Arm]:
 		arm.inward = basis.z if away else -basis.z
 		arm.right = arm.inward.cross(arm.up)
 
-		# Lane edges along the RoadPoint x axis like RoadSegment - x runs left looking in when
-		# facing away
+		# RoadPoint x runs left looking in when facing away
 		var count := edge.traffic_dir.size()
 		var first := -count / 2.0 * edge.lane_width
 		if edge.alignment == RoadPoint.Alignment.DIVIDER:
@@ -322,7 +300,6 @@ func build_arms(intersection: Node3D, edges: Array[RoadPoint]) -> Array[Arm]:
 	return arms
 
 
-## Through road center from the first to the last through edge, right as seen from the first
 func strip_spine(layout: Layout, density: float) -> Spine:
 	var a := layout.arms[layout.first]
 	var b := layout.arms[layout.last]
@@ -347,7 +324,7 @@ func strip_spine(layout: Layout, density: float) -> Spine:
 	return spine
 
 
-## Curved road edge from one arm mouth to the next, right pointing out of the junction
+## Right points out of the junction
 func corner_spine(p: Arm, q: Arm, density: float) -> Spine:
 	var p_side := p.side_toward(q.origin)
 	var q_side := q.side_toward(p.origin)
@@ -372,7 +349,6 @@ func corner_spine(p: Arm, q: Arm, density: float) -> Spine:
 	return spine
 
 
-## Offsets of a through road lane edge at each strip sample, by bound index from the left
 func strip_offsets(layout: Layout, bound: int, count: int) -> PackedFloat32Array:
 	var a := layout.arms[layout.first]
 	var b := layout.arms[layout.last]
@@ -385,7 +361,6 @@ func strip_offsets(layout: Layout, bound: int, count: int) -> PackedFloat32Array
 	return offsets
 
 
-## Shoulder widths and gutters at each strip sample on one side
 func strip_shoulders(layout: Layout, side: int, count: int) -> Array:
 	var a := layout.arms[layout.first]
 	var b := layout.arms[layout.last]
@@ -398,7 +373,6 @@ func strip_shoulders(layout: Layout, side: int, count: int) -> Array:
 	return [widths, gutters]
 
 
-## Shoulder widths and gutters at each corner sample
 func corner_shoulders(p: Arm, q: Arm, count: int) -> Array:
 	var p_width := p.shoulder_width(p.side_toward(q.origin))
 	var q_width := q.shoulder_width(q.side_toward(p.origin))
@@ -411,8 +385,7 @@ func corner_shoulders(p: Arm, q: Arm, count: int) -> Array:
 	return [widths, gutters]
 
 
-## Junction outline beside the road edges from one edge to the next, held on the road plane
-## like the RoadSegment edge curves
+## On the road plane, like RoadSegment edge curves
 func outer_line(layout: Layout, strip: Spine, from: int, to: int, density: float) -> PackedVector3Array:
 	var line := PackedVector3Array()
 	for c in range(layout.chains.size()):
@@ -459,7 +432,6 @@ func outer_line(layout: Layout, strip: Spine, from: int, to: int, density: float
 #region Mesh parts
 # ------------------------------------------------------------------------------
 
-## Through road lanes, with shoulders on sides without side roads
 func add_strip(top: Builder, layout: Layout, strip: Spine) -> void:
 	var a := layout.arms[layout.first]
 	var count := strip.pos.size()
@@ -480,7 +452,6 @@ func add_strip(top: Builder, layout: Layout, strip: Spine) -> void:
 		add_shoulder(top, strip, edge, shoulders[0], shoulders[1], side, v_scale)
 
 
-## Side road stop rows, corners and the area between them and the through road
 func add_side(top: Builder, layout: Layout, chain_index: int, strip: Spine, density: float) -> void:
 	var chain := layout.chains[chain_index]
 	var outline := PackedVector3Array()
@@ -498,7 +469,7 @@ func add_side(top: Builder, layout: Layout, chain_index: int, strip: Spine, dens
 	for k in range(1, chain.size() - 1):
 		add_stop_row(top, layout.arms[chain[k]])
 
-	# Through road edge back to the start, without the corner ends already in the outline
+	# Corner ends are in the outline already
 	var side := layout.sides[chain_index]
 	var lanes := layout.arms[layout.first].lane_ids.size()
 	var edge := strip_offsets(layout, lanes if side > 0 else 0, strip.pos.size())
@@ -509,8 +480,6 @@ func add_side(top: Builder, layout: Layout, chain_index: int, strip: Spine, dens
 	add_fill(top, outline, outline_ups, 1.0 / (4.0 * layout.arms[layout.first].rp.lane_width))
 
 
-## Straight stretch from a side road RoadPoint to its stop line, lanes textured like the road
-## segment except the lanes entering, which get the stop line
 func add_stop_row(top: Builder, arm: Arm) -> void:
 	var edge := arm.rp
 	var spine := Spine.new()
@@ -548,7 +517,6 @@ func add_stop_row(top: Builder, arm: Arm) -> void:
 	add_shoulder(top, spine, right_edge, filled(arm.shoulder.y, 2), gutters, 1, v_scale)
 
 
-## Shoulder and sloped gutter beside a road edge, on side -1 for left or 1 for right of the spine
 func add_shoulder(
 		top: Builder,
 		spine: Spine,
@@ -580,7 +548,6 @@ func add_shoulder(
 	top.rims.append(rim)
 
 
-## Plain asphalt filling an outline, like the area between corners and the through road
 func add_fill(top: Builder, outline: PackedVector3Array, ups: PackedVector3Array, v_scale: float) -> void:
 	var flat := PackedVector2Array()
 	var low := Vector2(INF, INF)
@@ -609,7 +576,6 @@ func add_fill(top: Builder, outline: PackedVector3Array, ups: PackedVector3Array
 		top.tri(pts, uvs, normals, normals)
 
 
-## Top surface dropped by thickness, with rims down from the gutter lips
 func build_underside(top: Builder, thickness: float) -> Builder:
 	# One UV tile spans four default-width lanes, like segment undersides
 	var uv_scale := 1.0 / (4.0 * RoadPoint.DEFAULT_LANE_WIDTH)
@@ -645,7 +611,6 @@ func build_underside(top: Builder, thickness: float) -> Builder:
 	return under
 
 
-## Normals of the sloped band between two rails along a spine, facing up
 func set_slope_normals(spine: Spine, inner: Rail, outer: Rail) -> void:
 	var last := spine.pos.size() - 1
 	for i in range(spine.pos.size()):
@@ -659,7 +624,7 @@ func set_slope_normals(spine: Spine, inner: Rail, outer: Rail) -> void:
 		outer.normals[i] = normal
 
 
-## Texture U span of a RoadPoint lane like RoadSegment, starting on the RoadPoint +x side
+## Like RoadSegment, starting on the RoadPoint +x side
 func lane_span(edge: RoadPoint, lane_id: int) -> Vector2:
 	var type := RoadPoint.LaneType.NO_MARKING
 	if lane_id < edge.lanes.size():

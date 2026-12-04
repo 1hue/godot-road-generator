@@ -348,6 +348,9 @@ func _set_polyline_curve(path: Path3D, points: PackedVector3Array, ups: PackedVe
 	# and directions into the path's space.
 	var to_path := path.global_transform.affine_inverse() * global_transform
 	var dst := Curve3D.new()
+	# Points sit a loop apart with straight runs between, so finer baking only adds points that
+	# closest point searches have to scan
+	dst.bake_interval = density
 	for pt in points:
 		dst.add_point(to_path * pt)
 
@@ -714,10 +717,10 @@ func clear_lane_segments(ignore_list: Array = []) -> void:
 
 		var ll:RoadLane = l.get_node_or_null(l.lane_left)
 		if ll && ll.lane_right == ll.get_path_to(l):
-			ll.lane_right = NodePath("")
+			ll.lane_right = ^""
 		var lr:RoadLane = l.get_node_or_null(l.lane_right)
 		if lr && lr.lane_left == lr.get_path_to(l):
-			lr.lane_left = NodePath("")
+			lr.lane_left = ^""
 		# Out of the tree now, else a rebuild this frame finds and reuses it by name
 		l.get_parent().remove_child(l)
 		l.queue_free()
@@ -728,7 +731,6 @@ func clear_edge_curves():
 	clear_edge_curves_under(get_parent())
 
 
-## Remove edge curves under a RoadPoint, like ones left by a removed segment
 static func clear_edge_curves_under(_par: Node) -> void:
 	for ch in _par.get_children():
 		if ch is Path3D and ch.name in [EDGE_R_NAME, EDGE_F_NAME, EDGE_C_NAME]:

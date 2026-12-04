@@ -1446,8 +1446,6 @@ func segment_rebuild(road_segment:RoadSegment):
 	road_segment.check_rebuild()
 
 
-## Resolve a prior_pt_init or next_pt_init path to a RoadPoint or RoadIntersection
-## of this container
 func _get_local_graph_node(pt: RoadPoint, path: NodePath) -> RoadGraphNode:
 	if path.is_empty():
 		return null

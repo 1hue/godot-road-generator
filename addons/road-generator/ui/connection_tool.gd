@@ -1401,7 +1401,6 @@ func _hint_intersection_creation(rp_hover: RoadPoint, rp_sel: RoadPoint, camera:
 		hinting = HintState.CREATE_INTERSECTION
 
 
-## Open end within snap distance that a dragged open end can join, or null
 func get_point_snap_target(rp: RoadPoint) -> RoadPoint:
 	if rp.container.is_subscene() or (rp.is_prior_connected() and rp.is_next_connected()):
 		return null

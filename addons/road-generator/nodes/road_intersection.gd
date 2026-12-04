@@ -149,7 +149,6 @@ func _get_configuration_warnings() -> PackedStringArray:
 	return warnings
 
 
-## True without configuration warnings
 func is_valid() -> bool:
 	return not _get_configuration_warnings()
 
@@ -265,7 +264,6 @@ func on_branch_exited() -> void:
 		emit_transform()
 
 
-## Move branches along with this intersection, keeping the junction shape
 func move_branches() -> void:
 	var delta := transform * branch_anchor.affine_inverse()
 	branch_anchor = transform
