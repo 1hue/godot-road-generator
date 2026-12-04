@@ -21,6 +21,8 @@ const UNDO_BOUNDS_MARGIN:float = 4.0
 # TODO: Replace with a deterministic check, e.g. the editor's version_changed signal
 ## Road updates this soon after an undo/redo are considered part of it
 const UNDO_RESTORED_WINDOW_MSEC:int = 1000
+## Slack for points on the line between two fan triangles
+const FAN_WEIGHT_TOLERANCE:float = 0.0001
 
 # ------------------------------------------------------------------------------
 #region Export and local vars
@@ -524,13 +526,11 @@ func _flatten_curve(curve: Curve3D, normalization_value: float):
 		curve.set_point_out(i,pos_out)
 
 
-## Intersection outline on the XZ plane as a triangle fan: [side_l_0, side_r_0, side_l_1, side_r_1, ...].
-## Relies on edge_points already being in clockwise order
-func intersection_boundary(inter: RoadIntersection) -> PackedVector2Array:
-	var boundary := PackedVector2Array()
+## Intersection outline corners as a triangle fan: [side_l_0, side_r_0, side_l_1, side_r_1, ...].
+## Corner i belongs to branch i / 2. Relies on edge_points already being in clockwise order
+func intersection_corners(inter: RoadIntersection) -> PackedVector3Array:
+	var corners := PackedVector3Array()
 	for edge in inter.branches:
-		if not is_instance_valid(edge):
-			continue
 		var width: float = get_road_width(edge)
 		var perp: Vector3 = edge.global_transform.basis.x.normalized()
 
@@ -543,9 +543,89 @@ func intersection_boundary(inter: RoadIntersection) -> PackedVector2Array:
 			side_l = side_r
 			side_r = tmp
 
-		boundary.append(Vector2(side_l.x, side_l.z))
-		boundary.append(Vector2(side_r.x, side_r.z))
+		corners.append(side_l)
+		corners.append(side_r)
+	return corners
+
+
+## Intersection outline on the XZ plane, see intersection_corners
+func intersection_boundary(inter: RoadIntersection) -> PackedVector2Array:
+	var boundary := PackedVector2Array()
+	for corner in intersection_corners(inter):
+		boundary.append(Vector2(corner.x, corner.z))
 	return boundary
+
+
+## Whether every fan triangle between center and corners winds the same way on the XZ plane,
+## so each direction from the center falls in exactly one triangle
+func is_fan_star_shaped(center: Vector3, corners: PackedVector3Array) -> bool:
+	var winding := 0.0
+	for i in corners.size():
+		var spoke_a := Vector2(corners[i].x - center.x, corners[i].z - center.z)
+		var next_corner := corners[(i + 1) % corners.size()]
+		var spoke_b := Vector2(next_corner.x - center.x, next_corner.z - center.z)
+		var spokes_cross := spoke_a.cross(spoke_b)
+		if is_zero_approx(spokes_cross) or spokes_cross * winding < 0.0:
+			return false
+		winding = spokes_cross
+	return true
+
+
+## Road height under a point from the triangle fan, interpolated along the outline edge the point
+## faces, then towards the center. Points outside take the height on the outline
+func fan_height(point: Vector2, center: Vector3, corners: PackedVector3Array) -> float:
+	var direction := point - Vector2(center.x, center.z)
+	if direction.is_zero_approx():
+		return center.y
+
+	for i in corners.size():
+		var corner_a := corners[i]
+		var corner_b := corners[(i + 1) % corners.size()]
+		var spoke_a := Vector2(corner_a.x - center.x, corner_a.z - center.z)
+		var spoke_b := Vector2(corner_b.x - center.x, corner_b.z - center.z)
+		var spokes_cross := spoke_a.cross(spoke_b)
+
+		# direction = weight_a * spoke_a + weight_b * spoke_b
+		var weight_a := direction.cross(spoke_b) / spokes_cross
+		var weight_b := spoke_a.cross(direction) / spokes_cross
+		if weight_a < -FAN_WEIGHT_TOLERANCE or weight_b < -FAN_WEIGHT_TOLERANCE:
+			continue
+
+		var outline_fraction := weight_a + weight_b
+		var outline_y := lerpf(corner_a.y, corner_b.y, weight_b / outline_fraction)
+		return lerpf(center.y, outline_y, minf(outline_fraction, 1.0))
+
+	push_warning("Point %s missed every intersection fan triangle" % point)
+	return center.y
+
+
+## Gutter drop under a point, from the outline edges between branches. Gutters run along those
+## edges inside the outline, so points outside get the full drop
+func intersection_gutter_drop(point: Vector2, inside: bool, inter: RoadIntersection, corners: PackedVector3Array) -> float:
+	var branches := inter.branches
+	var nearest_distance := INF
+	var gutter := Vector2.ZERO
+	for branch_index in branches.size():
+		var next_branch_index := (branch_index + 1) % branches.size()
+		var side_r := corners[branch_index * 2 + 1]
+		var next_side_l := corners[next_branch_index * 2]
+		var corner_a := Vector2(side_r.x, side_r.z)
+		var corner_b := Vector2(next_side_l.x, next_side_l.z)
+		var closest := Geometry2D.get_closest_point_to_segment(point, corner_a, corner_b)
+		var distance := point.distance_to(closest)
+		if distance >= nearest_distance:
+			continue
+
+		nearest_distance = distance
+		var edge_length := corner_a.distance_to(corner_b)
+		var along := corner_a.distance_to(closest) / edge_length if edge_length > 0.0 else 0.0
+		gutter = branches[branch_index].gutter_profile.lerp(branches[next_branch_index].gutter_profile, along)
+
+	if gutter.x <= 0.0:
+		return 0.0
+	if not inside:
+		return gutter.y
+	return gutter.y * clampf(1.0 - nearest_distance / gutter.x, 0.0, 1.0)
 
 
 func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
@@ -559,18 +639,14 @@ func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
 		return
 
 	var center_global: Vector3 = inter.global_position
-	var center_y: float = center_global.y + offset
 	var vertex_spacing: float = terrain.vertex_spacing
 
+	var corners := intersection_corners(inter)
 	var boundary_world := intersection_boundary(inter)
-	var edge_heights: Array[float] = [center_y]
-	for edge in inter.branches:
-		if is_instance_valid(edge):
-			edge_heights.append(edge.global_position.y + offset)
-
-	# Simplification for now to just use the lowest y-height amongst all points
-	var min_height:float = edge_heights.min()
 	if boundary_world.size() < 3:
+		return
+	if not is_fan_star_shaped(center_global, corners):
+		push_warning("Intersection %s outline doesn't fan around its center. Skipping terrain flatten." % inter.name)
 		return
 
 	# AABB from center and all boundary points, expanded by margin + falloff
@@ -592,19 +668,18 @@ func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
 		var z := min_xz.z
 		while z <= max_xz.z:
 			var pt_2d := Vector2(x, z)
-
-			# TODO: Improve by finding the edge which this point is pointing towards,
-			# interpolating the cloesting matching point along that edge,
-			# then interpolate along to the center.
-			# Instead, for now, we'll just pick the lowest point between them all
-			var road_y: float = min_height
-
 			var inside: bool = Geometry2D.is_point_in_polygon(pt_2d, boundary_world)
 			var dist_to_boundary: float
 			if inside:
 				dist_to_boundary = 0.0
 			else:
 				dist_to_boundary = _distance_to_polygon_boundary_2d(pt_2d, boundary_world)
+
+			var road_y: float = (
+				fan_height(pt_2d, center_global, corners)
+				+ intersection_gutter_drop(pt_2d, inside, inter, corners)
+				+ offset
+			)
 
 			if dist_to_boundary <= edge_margin:
 				var terrain_pos := Vector3(x, road_y, z)
