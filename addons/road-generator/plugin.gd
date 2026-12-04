@@ -169,6 +169,11 @@ func _on_selection_changed() -> void:
 	# TOOD: Change show/hide to occur on button-release, for consistency with internal panels.
 	var eligible = is_road_node(selected_node)
 	if eligible:
+		# Coming from other nodes starts in select mode. Within road nodes the mode stays, so
+		# add mode keeps going as each added point gets selected
+		if not _last_selection_roadnode:
+			connection_tool.tempset_toolmode = false
+			_road_toolbar._on_select_mode_pressed()
 		_show_road_toolbar()
 		connection_tool._clear_targets()
 		update_overlays() # In case connection tool active and user used a shorcut key
@@ -1139,45 +1144,151 @@ func convert_to_intersection_with_new_branch(rp_init: RoadPoint, rp_branch: Road
 	undo_redo.commit_action()
 
 
-## Converts a RoadPoint into an intersection and creates a new RoadPoint at the click point as a branch
-func convert_to_intersection_with_new_roadpoint(rp_init: RoadPoint, pos: Vector3, nrm: Vector3) -> void:
+## Replaces a RoadPoint in the middle of a road with a priority T-junction branching towards pos.
+## Points either side and the branch start sit just far enough out to fit the other road and
+## its corners. The branch stops at the junction, and gets selected to continue the side road
+func convert_to_intersection_with_new_roadpoint(rp_init: RoadPoint, pos: Vector3) -> void:
+	# Below 30 degrees, the corners would reach far along the road
+	const MIN_BRANCH_SIN := 0.5
+
+	var container := rp_init.container
+	var prior_rp := rp_init.get_node_or_null(rp_init.prior_pt_init) as RoadPoint
+	var next_rp := rp_init.get_node_or_null(rp_init.next_pt_init) as RoadPoint
+	if not prior_rp or not next_rp:
+		push_warning("RoadPoint %s needs RoadPoints of its own container on both sides for a junction" % rp_init.name)
+		return
+
+	var origin := rp_init.position
+	var up := rp_init.transform.basis.y.normalized()
+	var along := rp_init.transform.basis.z.normalized()
+	var branch_dir := (container.to_local(pos) - origin).slide(up).normalized()
+	if branch_dir.is_zero_approx():
+		push_warning("Click away from RoadPoint %s to set the junction branch direction" % rp_init.name)
+		return
+
+	# The branch fills its width along the road, more when joining at an angle
+	var sin_angle := maxf(along.cross(branch_dir).length(), MIN_BRANCH_SIN)
+	var cos_angle := absf(along.dot(branch_dir))
+	var half_width := rp_init.traffic_dir.size() * rp_init.lane_width / 2.0
+	var corner := rp_init.lane_width + maxf(rp_init.shoulder_width_l, rp_init.shoulder_width_r) \
+			+ rp_init.gutter_profile.x
+	var arm_dist := (half_width + corner + half_width * cos_angle) / sin_angle
+	for neighbor in [prior_rp, next_rp]:
+		if neighbor.position.distance_to(origin) < arm_dist + rp_init.lane_width:
+			push_warning("%s is too close to %s for a junction, needs %.1f m" % [
+					neighbor.name, rp_init.name, arm_dist + rp_init.lane_width])
+			return
+
+	var inter := RoadIntersection.new()
+	inter.name = "Intersection"
+	inter.settings = IntersectionPriority.new()
+	inter.transform = Transform3D(Basis.IDENTITY, origin) # Rotation messes up the NGon mesh
+	var prior_arm := RoadPoint.new()
+	var next_arm := RoadPoint.new()
+	var branch := RoadPoint.new()
+	for arm: RoadPoint in [prior_arm, next_arm, branch]:
+		arm.name = rp_init.name
+		arm.copy_settings_from(rp_init, false)
+	prior_arm.transform = Transform3D(rp_init.transform.basis, origin - along * arm_dist)
+	prior_arm.prior_mag = maxf(rp_init.prior_mag - arm_dist, rp_init.lane_width)
+	next_arm.transform = Transform3D(rp_init.transform.basis, origin + along * arm_dist)
+	next_arm.next_mag = maxf(rp_init.next_mag - arm_dist, rp_init.lane_width)
+	branch.transform = Transform3D(Basis.looking_at(-branch_dir, up), origin + branch_dir * arm_dist)
+	branch.traffic_control = RoadPoint.TrafficControl.STOP
+
+	var prior_dir := RoadPoint.PointInit.NEXT
+	if prior_rp.get_node_or_null(prior_rp.prior_pt_init) == rp_init:
+		prior_dir = RoadPoint.PointInit.PRIOR
+	var next_dir := RoadPoint.PointInit.PRIOR
+	if next_rp.get_node_or_null(next_rp.next_pt_init) == rp_init:
+		next_dir = RoadPoint.PointInit.NEXT
+	var junction := [rp_init, prior_rp, prior_dir, next_rp, next_dir, inter, prior_arm, next_arm, branch]
+
 	var undo_redo = get_undo_redo()
-
-	undo_redo.create_action("Create intersection and new RoadPoint", 0, _edi.get_edited_scene_root())
-
-	var rp := RoadPoint.new()
-	rp.name = rp.increment_name("RP_001")
-	undo_redo.add_do_method(rp_init.container, "add_child", rp, true)
-	undo_redo.add_do_method(rp, "set_owner", rp_init.owner)
-
-	if nrm == Vector3.ZERO:
-		nrm = Vector3.UP
-
-	var new_transform = rp_init.global_transform
-	new_transform.origin = pos
-	new_transform.basis.y = nrm
-	undo_redo.add_do_property(rp, "global_transform", new_transform)
-	undo_redo.add_do_method(rp, "look_at", rp_init.global_transform.origin, new_transform.basis.y)
-	undo_redo.add_do_property(rp, "global_transform.basis.y", new_transform.basis.y)
-	rp.copy_settings_from(rp_init)
-	undo_redo.add_do_reference(rp)
-
-	var inter = subaction_create_intersection(rp_init, rp, undo_redo)
-
-	undo_redo.add_undo_method(rp_init.container, "remove_child", rp)
-	undo_redo.add_undo_method(rp, "set_owner", null)
-
-	undo_redo.add_do_method(rp_init.container, "rebuild_segments", false)
-	undo_redo.add_undo_method(rp_init.container, "rebuild_segments", false)
-
-	undo_redo.add_do_method(self, "_call_update_edges", rp_init.container)
-	undo_redo.add_undo_method(self, "_call_update_edges", rp_init.container)
-
-	var editor_selected:Array = _edi.get_selection().get_selected_nodes()
-	undo_redo.add_do_method(self, "set_selection", rp)
+	var editor_selected: Array = _edi.get_selection().get_selected_nodes()
+	undo_redo.create_action("Create junction", 0, _edi.get_edited_scene_root())
+	for node in [inter, prior_arm, next_arm, branch]:
+		undo_redo.add_do_reference(node)
+	undo_redo.add_undo_reference(rp_init)
+	undo_redo.add_do_method(self, "do_create_junction", junction)
+	undo_redo.add_undo_method(self, "undo_create_junction", junction)
 	undo_redo.add_undo_method(self, "set_selection_list", editor_selected)
-
 	undo_redo.commit_action()
+
+
+## Swaps rp_init for the junction nodes, as set up by convert_to_intersection_with_new_roadpoint
+func do_create_junction(junction: Array) -> void:
+	var rp_init: RoadPoint = junction[0]
+	var prior_rp: RoadPoint = junction[1]
+	var prior_dir: int = junction[2]
+	var next_rp: RoadPoint = junction[3]
+	var next_dir: int = junction[4]
+	var inter: RoadIntersection = junction[5]
+	var prior_arm: RoadPoint = junction[6]
+	var next_arm: RoadPoint = junction[7]
+	var branch: RoadPoint = junction[8]
+	var container := rp_init.container
+	var owner_node := rp_init.owner
+	# Paused so the junction isn't built from part of its branches
+	var auto_refresh: bool = container._auto_refresh
+	container._auto_refresh = false
+
+	container.remove_child(rp_init)
+	set_point_init_unchecked(prior_rp, prior_dir, ^"")
+	set_point_init_unchecked(next_rp, next_dir, ^"")
+	for node: Node in [inter, prior_arm, next_arm, branch]:
+		container.add_child(node, true)
+		node.owner = owner_node
+
+	prior_arm.connect_roadpoint(RoadPoint.PointInit.PRIOR, prior_rp, prior_dir)
+	next_arm.connect_roadpoint(RoadPoint.PointInit.NEXT, next_rp, next_dir)
+	for arm in [prior_arm, next_arm, branch]:
+		inter.add_branch(arm)
+
+	container._auto_refresh = auto_refresh
+	container.rebuild_segments(false)
+	inter.emit_transform()
+	set_selection(branch)
+
+
+func undo_create_junction(junction: Array) -> void:
+	var rp_init: RoadPoint = junction[0]
+	var prior_rp: RoadPoint = junction[1]
+	var prior_dir: int = junction[2]
+	var next_rp: RoadPoint = junction[3]
+	var next_dir: int = junction[4]
+	var inter: RoadIntersection = junction[5]
+	var prior_arm: RoadPoint = junction[6]
+	var next_arm: RoadPoint = junction[7]
+	var branch: RoadPoint = junction[8]
+	var container := inter.container
+	var auto_refresh: bool = container._auto_refresh
+	container._auto_refresh = false
+
+	for arm in [prior_arm, next_arm, branch]:
+		inter.remove_branch(arm)
+	prior_arm.disconnect_roadpoint(RoadPoint.PointInit.PRIOR, prior_dir)
+	next_arm.disconnect_roadpoint(RoadPoint.PointInit.NEXT, next_dir)
+	for node: Node in [inter, prior_arm, next_arm, branch]:
+		container.remove_child(node)
+
+	container.add_child(rp_init, true)
+	rp_init.owner = prior_rp.owner
+	set_point_init_unchecked(prior_rp, prior_dir, prior_rp.get_path_to(rp_init))
+	set_point_init_unchecked(next_rp, next_dir, next_rp.get_path_to(rp_init))
+
+	container._auto_refresh = auto_refresh
+	container.rebuild_segments(false)
+
+
+## Sets the prior or next point path without the connection autofix
+func set_point_init_unchecked(rp: RoadPoint, dir: int, path: NodePath) -> void:
+	rp._is_internal_updating = true
+	if dir == RoadPoint.PointInit.PRIOR:
+		rp.prior_pt_init = path
+	else:
+		rp.next_pt_init = path
+	rp._is_internal_updating = false
 
 
 
@@ -1394,6 +1505,55 @@ func snap_container_to_road_point(sel_rp:RoadPoint, tgt_rp:RoadPoint, initial_tr
 	undo_redo.add_undo_method(sel_rp, "disconnect_container", sel_dir, tgt_dir)
 	undo_redo.add_undo_property(container, "global_transform", initial_trans[0])
 
+	undo_redo.commit_action()
+
+
+## Join an open end RoadPoint to the open end it was dragged onto. Within one container the
+## dragged point goes and its neighbour connects to the target. Across containers it moves onto
+## the target and joins it
+func snap_road_point(rp: RoadPoint, target: RoadPoint) -> void:
+	var rp_dir := RoadPoint.PointInit.NEXT if rp.is_prior_connected() else RoadPoint.PointInit.PRIOR
+	var target_dir := RoadPoint.PointInit.NEXT if target.is_prior_connected() else RoadPoint.PointInit.PRIOR
+	var undo_redo = get_undo_redo()
+
+	if rp.container != target.container:
+		var snapped := target.global_transform
+		# Joining like sides means facing opposite ways
+		if rp_dir == target_dir:
+			snapped.basis = snapped.basis.rotated(snapped.basis.y, PI)
+		undo_redo.create_action("Snap RoadPoint", 0, _edi.get_edited_scene_root())
+		undo_redo.add_do_property(rp, "global_transform", snapped)
+		undo_redo.add_do_method(rp, "connect_container", rp_dir, target, target_dir)
+		undo_redo.add_undo_method(rp, "disconnect_container", rp_dir, target_dir)
+		undo_redo.add_undo_property(rp, "global_transform", rp.global_transform)
+		undo_redo.commit_action()
+		return
+
+	var keep_dir := RoadPoint.PointInit.NEXT if rp_dir == RoadPoint.PointInit.PRIOR else RoadPoint.PointInit.PRIOR
+	var keep_path := rp.next_pt_init if keep_dir == RoadPoint.PointInit.NEXT else rp.prior_pt_init
+	var neighbour := rp.get_node_or_null(keep_path) as RoadPoint
+	if not neighbour:
+		push_warning("%s has no RoadPoint neighbour to join %s with" % [rp.name, target.name])
+		return
+	var neighbour_dir := RoadPoint.PointInit.PRIOR
+	if neighbour.get_node_or_null(neighbour.next_pt_init) == rp:
+		neighbour_dir = RoadPoint.PointInit.NEXT
+
+	var container := rp.container
+	# The joined stretch keeps the curve the dragged point gave it
+	var keep_mag: float = rp.next_mag if keep_dir == RoadPoint.PointInit.NEXT else rp.prior_mag
+	undo_redo.create_action("Join RoadPoint into %s" % target.name, 0, _edi.get_edited_scene_root())
+	subaction_set_handle_mag(target, target_dir, keep_mag, undo_redo)
+	undo_redo.add_do_method(rp, "disconnect_roadpoint", keep_dir, neighbour_dir)
+	undo_redo.add_do_method(container, "remove_child", rp)
+	undo_redo.add_do_method(neighbour, "connect_roadpoint", neighbour_dir, target, target_dir)
+	undo_redo.add_do_method(self, "set_selection", target)
+	undo_redo.add_undo_method(neighbour, "disconnect_roadpoint", neighbour_dir, target_dir)
+	undo_redo.add_undo_method(container, "add_child", rp, true)
+	undo_redo.add_undo_method(rp, "set_owner", rp.owner)
+	undo_redo.add_undo_method(rp, "connect_roadpoint", keep_dir, neighbour, neighbour_dir)
+	undo_redo.add_undo_method(self, "set_selection", rp)
+	undo_redo.add_undo_reference(rp)
 	undo_redo.commit_action()
 
 

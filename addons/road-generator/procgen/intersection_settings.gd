@@ -88,6 +88,17 @@ func can_generate_mesh(intersection_transform: Transform3D, edges: Array[RoadPoi
 			return false
 	return true
 
+## Problems that stop the [RoadIntersection] building, shown as its configuration warnings.
+## Overrides add their own to these
+func get_warnings(intersection: Node3D, edges: Array[RoadPoint]) -> PackedStringArray:
+	var warnings := PackedStringArray()
+	for edge in edges:
+		var min_distance := get_min_distance_from_intersection_point(edge)
+		if edge.position.distance_to(intersection.transform.origin) < min_distance:
+			warnings.append("Branch %s needs to be at least %.1f m out" % [edge.name, min_distance])
+	return warnings
+
+
 ## Returns the minimum distance required between a [RoadIntersection]
 ## and its [RoadPoint] edges for the mesh to generate correctly.
 func get_min_distance_from_intersection_point(rp: RoadPoint) -> float:

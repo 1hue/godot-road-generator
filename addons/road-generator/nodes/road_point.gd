@@ -55,6 +55,14 @@ enum Alignment {
 	DIVIDER,  ## Ensures the lane direction dividing line is aligned to the RoadPoint
 }
 
+## Rule for traffic entering a junction at a RoadPoint
+enum TrafficControl {
+	NONE, ## Right of way
+	YIELD,
+	STOP,
+	SIGNAL, ## Traffic light
+}
+
 const RoadSegment = preload("res://addons/road-generator/nodes/road_segment.gd")
 const SegGeo = preload("res://addons/road-generator/procgen/segment_geo.gd")
 const UI_TIMEOUT = 50 # Time in ms to delay further refresh updates.
@@ -148,6 +156,19 @@ const DEFAULT_LANE_WIDTH: float = 4.0
 ## A value of -1 indicates the thickness of the RoadRoadContainer will be used, or the
 ## underside will not be generated at all.
 @export var underside_thickness: float = -1.0: set = _set_thickness
+
+# -------------------------------------
+@export_group("Traffic")
+# -------------------------------------
+
+## Rule for traffic entering a junction here. Road generation only uses it for markings, like
+## stop lines on [IntersectionPriority] - agents read it to decide who gives way
+@export var traffic_control := TrafficControl.NONE:
+	set(value):
+		if value == traffic_control:
+			return
+		traffic_control = value
+		emit_transform()
 
 # -------------------------------------
 @export_group("Internal data")
@@ -627,32 +648,54 @@ func get_facing_open_dir(target: RoadGraphNode) -> PointInit:
 func is_prior_connected() -> bool:
 	if self.prior_pt_init:
 		return true
-	# If no sibling point, could still have a cross-container connection
-	for _idx in range(len(container.edge_rp_locals)):
-		if container.get_node_or_null(container.edge_rp_locals[_idx]) != self:
-			continue
-		if container.edge_rp_local_dirs[_idx] != PointInit.PRIOR:
-			continue
-		return container.edge_containers[_idx] != ^""
-	if not self.terminated:
-		push_warning("RP should have been present in container edge list (is_prior_connected)")
-	return false
+	return is_edge_connected(PointInit.PRIOR)
 
 
 ## Indicates whether this direction is connected, accounting for container connections
 func is_next_connected() -> bool:
 	if self.next_pt_init:
 		return true
-	# If no sibling point, could still have a cross-container connection
-	for _idx in range(len(container.edge_rp_locals)):
-		if container.get_node_or_null(container.edge_rp_locals[_idx]) != self:
-			continue
-		if container.edge_rp_local_dirs[_idx] != PointInit.NEXT:
-			continue
-		return container.edge_containers[_idx] != ^""
-	if not self.terminated:
-		push_warning("RP should have been present in container edge list (is_next_connected)")
-	return false
+	return is_edge_connected(PointInit.NEXT)
+
+
+## Index of an open side in the container edge list, or -1. Refreshes a stale list once - the
+## editor clears entries, like when deleting a node of the same name
+func edge_index(dir: int) -> int:
+	if terminated:
+		return -1
+	for refreshed in [false, true]:
+		if refreshed:
+			container.update_edges()
+		for idx in range(len(container.edge_rp_locals)):
+			if container.edge_rp_local_dirs[idx] != dir:
+				continue
+			if container.get_node_or_null(container.edge_rp_locals[idx]) == self:
+				return idx
+	push_warning("%s is missing from the edge list of %s" % [name, container.name])
+	return -1
+
+
+## Whether an open side connects to another container
+func is_edge_connected(dir: int) -> bool:
+	var idx := edge_index(dir)
+	return idx >= 0 and container.edge_containers[idx] != ^""
+
+
+## Point in another container joined to an open side
+func get_edge_partner(dir: int) -> RoadGraphNode:
+	var idx := edge_index(dir)
+	if idx < 0 or not container.edge_containers[idx]:
+		return null
+	var target_container = container.get_node_or_null(container.edge_containers[idx])
+	if not is_instance_valid(target_container):
+		push_warning("Invalid edge container for %s on %s, refresh roads" % [name, container.name])
+		return null
+	var reverse_rp = container.get_node_or_null(container.edge_rp_targets[idx])
+	if not is_instance_valid(reverse_rp):
+		push_warning("Invalid reciprocal edge RP for %s/%s on container %s, refresh roads" % [
+				container.name, name, target_container.name])
+		return null
+	return reverse_rp
 
 
 ## True if this side (PointInit.NEXT or PRIOR) is an open end nothing connects to.
@@ -679,26 +722,7 @@ func get_prior_road_node(limit_same_container: bool = false) -> RoadGraphNode:
 		return get_node_or_null(prior_pt_init)
 	if limit_same_container:
 		return null
-	# If no sibling point, could still have a cross-container connection
-	for _idx in range(len(container.edge_rp_locals)):
-		if container.get_node_or_null(container.edge_rp_locals[_idx]) != self:
-			continue
-		if container.edge_rp_local_dirs[_idx] != PointInit.PRIOR:
-			continue
-		if not container.edge_containers[_idx]:
-			return null
-		var target_container = container.get_node_or_null(container.edge_containers[_idx])
-		if not is_instance_valid(target_container):
-			push_warning("Invalid edge container on %s, refresh roads" % container.name)
-			return null
-		var reverse_rp = container.get_node_or_null(container.edge_rp_targets[_idx])
-		if not is_instance_valid(reverse_rp):
-			push_warning("Invalid reciprocal edge RP on container %s, refresh roads" % target_container.name)
-			return null
-		return reverse_rp
-	if not self.terminated:
-		push_warning("RP should have been present in container edge list (get_prior_road_node)")
-	return null
+	return get_edge_partner(PointInit.PRIOR)
 
 
 ## Deprecated in favor of get_next_graphnode
@@ -710,28 +734,9 @@ func get_next_rp():
 func get_next_road_node(limit_same_container: bool = false) -> RoadGraphNode:
 	if self.next_pt_init:
 		return get_node_or_null(next_pt_init)
-	# If no sibling point, could still have a cross-container connection
 	if limit_same_container:
 		return null
-	for _idx in range(len(container.edge_rp_locals)):
-		if container.get_node_or_null(container.edge_rp_locals[_idx]) != self:
-			continue
-		if container.edge_rp_local_dirs[_idx] != PointInit.NEXT:
-			continue
-		if not container.edge_containers[_idx]:
-			return null
-		var target_container = container.get_node_or_null(container.edge_containers[_idx])
-		if not is_instance_valid(target_container):
-			push_warning("Invalid edge container on %s, refresh roads" % container.name)
-			return null
-		var reverse_rp = container.get_node_or_null(container.edge_rp_targets[_idx])
-		if not is_instance_valid(reverse_rp):
-			push_warning("Invalid reciprocal edge RP on container %s, refresh roads" % target_container.name)
-			return null
-		return reverse_rp
-	if not self.terminated:
-		push_warning("RP should have been present in container edge list (get_next_road_node)")
-	return null
+	return get_edge_partner(PointInit.NEXT)
 
 
 ## Get the last RoadPoint in this direction, allowing for intermediate flipped directions

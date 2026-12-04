@@ -16,6 +16,7 @@ enum HintState {
 	BRIDGE, ## Create new road container and bridge the gap betweem
 	SNAP, ## Snap the source to the target, action should keep track of initial transforms
 	UNSNAP, ## User is pulling 2+ elements apart, shoudl keep track of initial transforms
+	SNAP_POINT, ## Join a dragged open end RoadPoint to the target open end
 	CREATE_RP, ## Add a new node such as a RoadPoint
 	ADD_AT_EDGE, ## Add a RoadPoint to the source container, joined to the target edge
 	CREATE_INTERSECTION, ## Construct an intersection
@@ -167,7 +168,7 @@ func forward_3d_draw_over_viewport(overlay: Control):
 			draw_hint_connect(overlay)
 		HintState.BRIDGE:
 			draw_hint_bridge(overlay)
-		HintState.SNAP:
+		HintState.SNAP, HintState.SNAP_POINT:
 			draw_hint_snap(overlay)
 		HintState.UNSNAP:
 			draw_hint_disconnect(overlay, "Unsnap")
@@ -304,19 +305,19 @@ func update_toolmode_shortcut(event: InputEvent) -> bool:
 
 ## Utility for processing tab-navigation after leaving an intersection
 static func _get_nextprior_rp_from_inter(inter: RoadIntersection, prior_rp: RoadPoint, move_dir: int) -> RoadPoint:
-	var last_index = inter.edge_points.find(prior_rp)
+	var last_index = inter.branches.find(prior_rp)
 	if last_index < 0:
-		if inter.edge_points.size() > 0:
+		if inter.branches.size() > 0:
 			last_index = 0
 		else:
 			return # nothing to select anyways
 
 	var new_index: int = last_index+1 if move_dir == RoadPoint.PointInit.NEXT else last_index-1
-	if new_index >= inter.edge_points.size():
+	if new_index >= inter.branches.size():
 		new_index = 0
 	elif new_index < 0:
-		new_index = inter.edge_points.size() -1
-	return inter.edge_points[new_index]
+		new_index = inter.branches.size() -1
+	return inter.branches[new_index]
 
 
 ## Gets nearest RoadPoint if user clicks a Segment. Returns RoadPoint or null.
@@ -351,7 +352,7 @@ func nearest_graphnode_from_raycast(intersect: Dictionary) -> RoadGraphNode:
 		var open_rps: Array[RoadPoint] = []
 		var closest_rp: RoadPoint
 		var closest_dist := -1.0
-		for _rp in intersection.edge_points:
+		for _rp in intersection.branches:
 			var compare_radius = _rp.lane_width * _rp.lanes.size() / 2.0
 			compare_radius *= compare_radius
 			var compare_dist := _rp.global_position.distance_squared_to(position)
@@ -774,7 +775,7 @@ func _handle_select_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				return INPUT_PASS
 			_clear_targets()
 			pre_snap_trans = []
-			if selection is RoadContainer:
+			if selection is RoadContainer or selection is RoadPoint:
 				pre_snap_trans = [selection.global_transform]
 				# TODO: Add each cross-connected RP that is not part of subscene.
 			snapping = SnapState.MOVING # May get upgraded to HINTING after any mouse movements
@@ -804,7 +805,21 @@ func _handle_select_mode_input(camera: Camera3D, event: InputEvent) -> int:
 
 		if selection is RoadPoint:
 			var rp: RoadPoint = selection
-			pass # Not implemented yet (connect to other RPs/container edges)
+			# No pre-drag transform when the drag started on an unselected point
+			if pre_snap_trans.is_empty() or pre_snap_trans[0].origin == rp.global_position:
+				return INPUT_PASS
+			var target := get_point_snap_target(rp)
+			if target:
+				hinting = HintState.SNAP_POINT
+				snapping = SnapState.HINTING
+				hint_source_nodes.append(rp)
+				hint_source_points.append(camera.unproject_position(rp.global_position))
+				hint_target_nodes.append(target)
+				hint_target_points.append(camera.unproject_position(target.global_position))
+				_insert_edge_hint(target, camera)
+			else:
+				hinting = HintState.NONE
+				snapping = SnapState.MOVING
 		elif selection is RoadIntersection:
 			pass # Not implemented yet (drag road_edges along with self)
 		elif selection is RoadContainer:
@@ -1035,7 +1050,7 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				hint_target_nodes.append(inter)
 				hint_target_points.append(camera.unproject_position(inter.global_transform.origin))
 				_insert_edge_hint(rp, camera)
-				if rp in inter.edge_points:
+				if rp in inter.branches:
 					hinting = HintState.DISCONNECT
 				else:
 					hinting = HintState.CONNECT
@@ -1048,7 +1063,7 @@ func _handle_add_mode_input(camera: Camera3D, event: InputEvent) -> int:
 				hint_target_nodes.append(inter)
 				hint_target_points.append(camera.unproject_position(inter.global_transform.origin))
 				_insert_edge_hint(rp, camera)
-				if rp in inter.edge_points:
+				if rp in inter.branches:
 					hinting = HintState.DISCONNECT
 				else:
 					hinting = HintState.CONNECT
@@ -1119,7 +1134,7 @@ func _input_delete_dissolve(camera: Camera3D, event: InputEvent, apply_hint: int
 			if point is RoadPoint:
 				_insert_edge_hint(point, camera)
 			elif point is RoadIntersection:
-				for _edge in point.edge_points:
+				for _edge in point.branches:
 					_insert_edge_hint(_edge, camera)
 			hinting = apply_hint
 		elif selection is RoadPoint and not selection.prior_pt_init and not selection.next_pt_init and mouse_dist < snap_threshold:
@@ -1204,6 +1219,10 @@ func _perform_action(camera: Camera3D) -> int:
 			elif hint_target_nodes[0] is RoadIntersection:
 				pass  # would only be for overwriting translation intention of siblings
 			return INPUT_STOP
+		HintState.SNAP_POINT:
+			# Deferred to land after the editor move action
+			plg.snap_road_point.call_deferred(hint_source_nodes[0], hint_target_nodes[0])
+			return INPUT_STOP
 		HintState.UNSNAP:
 			var selection: Node = plg.get_selected_node()
 			if selection is RoadContainer:
@@ -1242,7 +1261,7 @@ func _perform_action(camera: Camera3D) -> int:
 					_intersect_dict, _intersect_mouse_src, _intersect_mouse_nrm, camera, selection)
 				var pos:Vector3 = res[0]
 				var nrm:Vector3 = res[1]
-				plg.convert_to_intersection_with_new_roadpoint(selection, pos, nrm)
+				plg.convert_to_intersection_with_new_roadpoint(selection, pos)
 			else:
 				push_warning("Create intersection in this context is not implemented")
 			return INPUT_STOP
@@ -1380,6 +1399,16 @@ func _hint_intersection_creation(rp_hover: RoadPoint, rp_sel: RoadPoint, camera:
 			hint_target_nodes.append(rp_hover)
 			hint_target_points.append(rp_hover_pos)
 		hinting = HintState.CREATE_INTERSECTION
+
+
+## Open end within snap distance that a dragged open end can join, or null
+func get_point_snap_target(rp: RoadPoint) -> RoadPoint:
+	if rp.container.is_subscene() or (rp.is_prior_connected() and rp.is_next_connected()):
+		return null
+	var target := _get_nearest_edge_roadpoint(rp, false, true)
+	if not target or target in [rp.get_prior_road_node(), rp.get_next_road_node()]:
+		return null
+	return target
 
 
 ## Returns a RoadPoint that is the closest to the input one within the manager.

@@ -344,7 +344,7 @@ func refresh_roads(mesh_parents: Array) -> void:
 				# flattening them
 				# TODO: handle case where one segment is directly connected to
 				# two intersections
-				skip_repeat_refreshes += inter.edge_points
+				skip_repeat_refreshes += inter.branches
 			continue
 		elif _seg is RoadSegment:
 			segs.append(_seg)
@@ -528,7 +528,7 @@ func _flatten_curve(curve: Curve3D, normalization_value: float):
 ## Relies on edge_points already being in clockwise order
 func intersection_boundary(inter: RoadIntersection) -> PackedVector2Array:
 	var boundary := PackedVector2Array()
-	for edge in inter.edge_points:
+	for edge in inter.branches:
 		if not is_instance_valid(edge):
 			continue
 		var width: float = get_road_width(edge)
@@ -554,7 +554,7 @@ func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
 	if not inter.settings is IntersectionNGon:
 		push_warning("Intersection flattening only supported for IntersectionNGon. Skipping.")
 		return
-	if not inter.edge_points.size():
+	if not inter.branches.size():
 		push_warning("Intersection has no edge points. Skipping terrain flatten.")
 		return
 
@@ -564,7 +564,7 @@ func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
 
 	var boundary_world := intersection_boundary(inter)
 	var edge_heights: Array[float] = [center_y]
-	for edge in inter.edge_points:
+	for edge in inter.branches:
 		if is_instance_valid(edge):
 			edge_heights.append(edge.global_position.y + offset)
 
@@ -623,7 +623,7 @@ func flatten_terrain_via_intersection(inter: RoadIntersection) -> void:
 ## Called after intersection flattening has completed, to avoid overlap
 func intersection_adjacent_segments(inter: RoadIntersection) -> Array:
 	var segs: Array = []
-	for _edge in inter.edge_points:
+	for _edge in inter.branches:
 		var rp: RoadPoint = _edge as RoadPoint
 		if rp.prior_seg:
 			segs.append(rp.prior_seg)
@@ -910,7 +910,7 @@ func _get_regions_reached(mesh_parents: Array) -> Array[Vector2i]:
 		nodes.append(_parent)
 		if _parent is RoadIntersection:
 			nodes.append_array(intersection_adjacent_segments(_parent))
-			nodes.append_array(_parent.edge_points)
+			nodes.append_array(_parent.branches)
 	var bounds := AABB()
 	var has_bounds := false
 	for _node in nodes:

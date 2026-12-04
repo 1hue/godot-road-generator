@@ -61,6 +61,14 @@ signal on_transform(node: Node3D, low_poly: bool) # TODO in abstract?
 @export var edge_points: Array[RoadPoint] = []: get = _get_edge_points, set = _set_edge_points
 
 
+## Edge points in the scene. Deleting a RoadPoint in the editor only unparents it, kept for undo
+var branches: Array[RoadPoint]:
+	get:
+		var present: Array[RoadPoint] = []
+		present.assign(edge_points.filter(func(edge): return is_instance_valid(edge) and edge.is_inside_tree()))
+		return present
+## Local transform the branches last moved with
+var branch_anchor := Transform3D()
 var _mesh: MeshInstance3D
 var _is_internal_updating: bool = false ## Very special cases to bypass autofix cyclic
 var _skip_next_on_transform: bool = false ## To avoid retriggering builds after exiting and re-entering scene
@@ -109,6 +117,9 @@ func _ready() -> void:
 	set_notify_transform(true) # TODO: Validate if both are necessary
 	set_notify_local_transform(true)
 	_last_emitted_transform = global_transform
+	branch_anchor = transform
+	for edge in branches:
+		watch_branch(edge)
 	if not is_instance_valid(container):
 		push_warning("Parent of RoadIntersection %s is not a RoadContainer" % self.name)
 		return
@@ -119,16 +130,35 @@ func _ready() -> void:
 
 
 func _get_configuration_warnings() -> PackedStringArray:
+	var warnings := PackedStringArray()
 	var par = get_parent()
-	if par.has_method("is_road_container"):
-		return []
+	if not par or not par.has_method("is_road_container"):
+		warnings.append("Intersection should be a direct child of a RoadContainer")
+		return warnings
+
+	var present := branches
+	for edge in edge_points:
+		if is_instance_valid(edge) and not edge in present:
+			warnings.append("Branch %s was removed from the scene" % edge.name)
+	if present.size() < 3:
+		warnings.append("Needs at least three branches")
+	if is_instance_valid(settings):
+		warnings.append_array(settings.get_warnings(self, present))
 	else:
-		return ["Intersection should be a direct child of a RoadContainer"]
+		warnings.append("Needs settings to build from")
+	return warnings
+
+
+## True without configuration warnings
+func is_valid() -> bool:
+	return not _get_configuration_warnings()
 
 
 func _notification(what):
 	if not is_instance_valid(container):
 		return  # Might not be initialized yet.
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		move_branches()
 	if what == NOTIFICATION_TRANSFORM_CHANGED:
 		if _skip_next_on_transform:
 			_skip_next_on_transform = false
@@ -184,6 +214,7 @@ func add_branch(road_point: RoadPoint) -> void:
 		push_error("Can directly connect RoadPoints and RoadIntersections from the same container")
 		return
 	edge_points.append(road_point)
+	watch_branch(road_point)
 	_sort_edges_clockwise()
 
 	# Pick the closest facing open egde of this RoadPoint to connect
@@ -222,12 +253,35 @@ func remove_branch(road_point: RoadPoint) -> void:
 	emit_transform()
 
 
-## Sort edges, then refresh the mesh.
+## Rebuild once a branch leaves the scene, like on deleting it
+func watch_branch(edge: RoadPoint) -> void:
+	if not edge.tree_exited.is_connected(on_branch_exited):
+		edge.tree_exited.connect(on_branch_exited, CONNECT_DEFERRED)
+
+
+func on_branch_exited() -> void:
+	# Also fires when the whole scene leaves the tree, like on switching scene tabs
+	if is_inside_tree():
+		emit_transform()
+
+
+## Move branches along with this intersection, keeping the junction shape
+func move_branches() -> void:
+	var delta := transform * branch_anchor.affine_inverse()
+	branch_anchor = transform
+	if delta.is_equal_approx(Transform3D.IDENTITY):
+		return
+	for edge in branches:
+		edge.transform = delta * edge.transform
+
+
+## Sort edges, then refresh the mesh. Keeps branches removed from the scene, so undoing
+## their deletion restores the junction
 func sort_branches() -> void:
 	var new_edges: Array[RoadPoint] = []
 	var any_skipped: bool = false
 	for _edge in edge_points:
-		if is_instance_valid(_edge) and _edge.is_inside_tree() and _edge is RoadPoint:
+		if is_instance_valid(_edge) and _edge is RoadPoint:
 			new_edges.append(_edge)
 		else:
 			any_skipped = true
@@ -298,10 +352,17 @@ func _rebuild() -> void:
 	if not container.create_geo:
 		return
 
-	sort_branches() # Also clears invalid branches
-
-	if not edge_points: # would be cleared if invalid
+	sort_branches() # Also clears freed branches
+	update_configuration_warnings()
+	if not is_valid():
+		# Warnings say why, so no stale mesh to hide them
+		if is_instance_valid(_mesh):
+			_mesh.mesh = null
+			for collision in _mesh.get_children():
+				collision.queue_free()
+		clear_edge_curves()
 		return
+
 	var mesh: Mesh = settings.generate_mesh(self, edge_points, container)
 	_mesh.mesh = mesh
 	container._create_collisions(_mesh)

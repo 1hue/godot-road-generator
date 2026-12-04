@@ -51,6 +51,15 @@ func generate_mesh(intersection: Node3D, edges: Array[RoadPoint], container: Roa
 	return _generate_debug_mesh(intersection, edges, container)
 
 
+func get_warnings(intersection: Node3D, edges: Array[RoadPoint]) -> PackedStringArray:
+	var warnings: PackedStringArray = super(intersection, edges)
+	for edge in edges:
+		if edge.get_node_or_null(edge.prior_pt_init) != intersection \
+				and edge.get_node_or_null(edge.next_pt_init) != intersection:
+			warnings.append("Branch %s doesn't connect back to the intersection" % edge.name)
+	return warnings
+
+
 func get_min_distance_from_intersection_point(rp: RoadPoint) -> float:
 	# TODO TBD when mesh generation is implemented.
 	return 0.0
