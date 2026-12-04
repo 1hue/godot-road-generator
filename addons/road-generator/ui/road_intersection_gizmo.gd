@@ -17,12 +17,8 @@ var widget_mat := StandardMaterial3D.new()
 var prior_lane_width_avg: float = -1
 
 
-func get_name() -> String:
-	return "RoadIntersection"
-
-
 func _get_gizmo_name() -> String:
-	return get_name()
+	return "RoadIntersection"
 
 
 func _init(editor_plugin: EditorPlugin):

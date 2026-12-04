@@ -50,12 +50,8 @@ var _last_id: int  ## Workaround to ensure initial draw pulls values from RP
 var _gizmo_cache = {}
 
 
-func get_name() -> String:
-	return "RoadPoint"
-
-
 func _get_gizmo_name() -> String:
-	return get_name()
+	return "RoadPoint"
 
 
 func _init(editor_plugin: EditorPlugin):
