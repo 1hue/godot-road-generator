@@ -392,6 +392,11 @@ func move_in_lane_with_rotation(move_distance: float) -> Transform3D:
 	return _move_along_lane(move_distance, true, true)
 
 
+## Like [method move_in_lane_with_rotation], but without assigning a new lane
+func test_move_in_lane_with_rotation(move_distance: float) -> Transform3D:
+	return _move_along_lane(move_distance, false, true)
+
+
 ## Get the next transform along the RoadLane based on moving this amount
 ## from the current position (in meters)
 func _move_along_lane(move_distance: float, update_lane: bool = true, with_rotation: bool = false) -> Transform3D:
