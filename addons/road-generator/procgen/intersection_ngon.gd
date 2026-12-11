@@ -679,6 +679,12 @@ func _generate_debug_mesh(intersection: Node3D, edges: Array[RoadPoint], contain
 			road_side_l_stop = road_side_r_stop
 			road_side_r_stop = temp
 
+		var uv_inner := SegGeo.shoulder_u(container, 0.0, uv_width)
+		var width_l := shoulder_offset_r if facing == _IntersectNGonFacing.ORIGIN else shoulder_offset_l
+		var width_r := shoulder_offset_l if facing == _IntersectNGonFacing.ORIGIN else shoulder_offset_r
+		var uv_outer_l := SegGeo.shoulder_u(container, width_l, uv_width)
+		var uv_outer_r := SegGeo.shoulder_u(container, width_r, uv_width)
+
 		# Left gutter quad
 		surface_tool.set_uv(Vector2(0.0, uv_height))
 		surface_tool.add_vertex(gutter_l_stop - parent_transform.origin)
@@ -695,18 +701,18 @@ func _generate_debug_mesh(intersection: Node3D, edges: Array[RoadPoint], contain
 		surface_tool.add_vertex(shoulder_l - parent_transform.origin)
 
 		# Left shoulder quad
-		surface_tool.set_uv(Vector2(uv_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_inner, uv_height))
 		surface_tool.add_vertex(road_side_l_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_gutter_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_outer_l, uv_height))
 		surface_tool.add_vertex(shoulder_l_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_gutter_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_outer_l, 0.0))
 		surface_tool.add_vertex(shoulder_l - parent_transform.origin)
 
-		surface_tool.set_uv(Vector2(uv_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_inner, 0.0))
 		surface_tool.add_vertex(road_side_l - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_inner, uv_height))
 		surface_tool.add_vertex(road_side_l_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_gutter_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_outer_l, 0.0))
 		surface_tool.add_vertex(shoulder_l - parent_transform.origin)
 
 		# Lanes quads
@@ -738,18 +744,18 @@ func _generate_debug_mesh(intersection: Node3D, edges: Array[RoadPoint], contain
 			surface_tool.add_vertex(lane_left_side_stop - parent_transform.origin)
 
 		# Right shoulder quad
-		surface_tool.set_uv(Vector2(uv_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_inner, uv_height))
 		surface_tool.add_vertex(road_side_r_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_inner, 0.0))
 		surface_tool.add_vertex(road_side_r - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_gutter_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_outer_r, 0.0))
 		surface_tool.add_vertex(shoulder_r - parent_transform.origin)
 
-		surface_tool.set_uv(Vector2(uv_gutter_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_outer_r, uv_height))
 		surface_tool.add_vertex(shoulder_r_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_width, uv_height))
+		surface_tool.set_uv(Vector2(uv_inner, uv_height))
 		surface_tool.add_vertex(road_side_r_stop - parent_transform.origin)
-		surface_tool.set_uv(Vector2(uv_gutter_width, 0.0))
+		surface_tool.set_uv(Vector2(uv_outer_r, 0.0))
 		surface_tool.add_vertex(shoulder_r - parent_transform.origin)
 
 		# Right gutter quad

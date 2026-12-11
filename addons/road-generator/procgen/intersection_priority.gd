@@ -449,7 +449,7 @@ func add_strip(top: Builder, layout: Layout, strip: Spine) -> void:
 		var side := layout.sides[c]
 		var shoulders := strip_shoulders(layout, side, count)
 		var edge := strip_offsets(layout, lanes if side > 0 else 0, count)
-		add_shoulder(top, strip, edge, shoulders[0], shoulders[1], side, v_scale)
+		add_shoulder(top, a.rp.container, strip, edge, shoulders[0], shoulders[1], side, v_scale)
 
 
 func add_side(top: Builder, layout: Layout, chain_index: int, strip: Spine, density: float) -> void:
@@ -463,7 +463,7 @@ func add_side(top: Builder, layout: Layout, chain_index: int, strip: Spine, dens
 		var count := corner.pos.size()
 		var shoulders := corner_shoulders(p, q, count)
 		var v_scale := 1.0 / (4.0 * p.rp.lane_width)
-		add_shoulder(top, corner, filled(0.0, count), shoulders[0], shoulders[1], 1, v_scale)
+		add_shoulder(top, p.rp.container, corner, filled(0.0, count), shoulders[0], shoulders[1], 1, v_scale)
 		outline.append_array(corner.pos)
 		outline_ups.append_array(corner.up)
 	for k in range(1, chain.size() - 1):
@@ -512,13 +512,15 @@ func add_stop_row(top: Builder, arm: Arm) -> void:
 		top.band(left, right)
 
 	var gutters := PackedVector2Array([arm.gutter, arm.gutter])
-	add_shoulder(top, spine, filled(arm.bounds[0], 2), filled(arm.shoulder.x, 2), gutters, -1, v_scale)
+	var left_edge := filled(arm.bounds[0], 2)
+	add_shoulder(top, edge.container, spine, left_edge, filled(arm.shoulder.x, 2), gutters, -1, v_scale)
 	var right_edge := filled(arm.bounds[arm.bounds.size() - 1], 2)
-	add_shoulder(top, spine, right_edge, filled(arm.shoulder.y, 2), gutters, 1, v_scale)
+	add_shoulder(top, edge.container, spine, right_edge, filled(arm.shoulder.y, 2), gutters, 1, v_scale)
 
 
 func add_shoulder(
 		top: Builder,
+		container: RoadContainer,
 		spine: Spine,
 		edge: PackedFloat32Array,
 		widths: PackedFloat32Array,
@@ -533,7 +535,15 @@ func add_shoulder(
 		lip.append(outer[i] + side * gutters[i].x)
 		drop.append(gutters[i].y)
 	var uv_mid := UV_COLUMN * SegGeo.UV_MID_SHOULDER
-	top.band(spine.rail(edge, UV_COLUMN, v_scale), spine.rail(outer, uv_mid, v_scale))
+	# Plain asphalt toward no shoulder, so the line ends square instead of narrowing
+	var uv_inner := uv_mid
+	var shoulder_outer := spine.rail(outer, uv_mid, v_scale)
+	if minf(widths[0], widths[widths.size() - 1]) > 0.0:
+		uv_inner = SegGeo.shoulder_u(container, 0.0, UV_COLUMN)
+		for i in range(edge.size()):
+			var u := SegGeo.shoulder_u(container, widths[i], UV_COLUMN)
+			shoulder_outer.uvs[i] = Vector2(u, shoulder_outer.uvs[i].y)
+	top.band(spine.rail(edge, uv_inner, v_scale), shoulder_outer)
 
 	var slope_top := spine.rail(outer, uv_mid, v_scale)
 	var slope_lip := spine.rail(lip, 0.0, v_scale, drop)

@@ -1313,7 +1313,28 @@ class GeoLoopInfo:
 			# LEFT (between pos:_s and _m, and between uv:_l and _m)
 			# The flat part of the shoulder on both sides
 
-			SegGeo.quad( st, SegGeo.uv_square(uv_m, uv_width, uv_y) if lr == LeftRight.RIGHT else SegGeo.uv_square(uv_width, uv_m, uv_y),
+			# Fixed texture scale keeps the edge line width and cuts it off on narrow shoulders. Wide
+			# shoulders stretch the texture
+			# Plain asphalt toward no shoulder, so the line ends square instead of narrowing
+			var uv_inner = [uv_m, uv_m]
+			var uv_outer = [uv_m, uv_m]
+			var end_widths := [point[NearFar.NEAR].shoulder_width_l, point[NearFar.FAR].shoulder_width_l]
+			if lr == LeftRight.RIGHT:
+				end_widths = [point[NearFar.NEAR].shoulder_width_r, point[NearFar.FAR].shoulder_width_r]
+			if end_widths.min() > 0.0:
+				for nf in NearFar.values():
+					uv_inner[nf] = SegGeo.shoulder_u(segment.container, 0.0, uv_width)
+					uv_outer[nf] = SegGeo.shoulder_u(segment.container, w_shoulder[lr][nf], uv_width)
+
+			var uv_l = uv_outer if lr == LeftRight.RIGHT else uv_inner
+			var uv_r = uv_inner if lr == LeftRight.RIGHT else uv_outer
+			var shoulder_uvs := [
+				Vector2(uv_l[NearFar.FAR], uv_y[NearFar.FAR]),
+				Vector2(uv_r[NearFar.FAR], uv_y[NearFar.FAR]),
+				Vector2(uv_r[NearFar.NEAR], uv_y[NearFar.NEAR]),
+				Vector2(uv_l[NearFar.NEAR], uv_y[NearFar.NEAR]),
+			]
+			SegGeo.quad( st, shoulder_uvs,
 				SegGeo.pts_square(nf_loop, nf_basis, [pos_l[NearFar.FAR], pos_r[NearFar.FAR], pos_r[NearFar.NEAR], pos_l[NearFar.NEAR]]) )
 
 			# The gutter, lower part of the shoulder on both sides.

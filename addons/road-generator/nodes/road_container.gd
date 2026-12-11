@@ -60,6 +60,19 @@ const RoadMaterial = preload("res://addons/road-generator/resources/road_texture
 ## Override the first material slot for all of these meshes to match RoadContainer underside material
 @export var material_underside_meshes: Array[MeshInstance3D] = []
 
+## Shoulder width covered by the shoulder strip of the material texture
+@export_range(0.1, 10.0, 0.01, "or_greater", "suffix:m") var shoulder_texture_width := 2.0:
+	set(value):
+		shoulder_texture_width = value
+		_defer_refresh_on_change()
+
+## Asphalt between lane edge and edge line in the shoulder strip texture, cut so the line sits at
+## the lane edge
+@export_range(0.0, 10.0, 0.01, "or_greater", "suffix:m") var shoulder_line_gap := 0.6:
+	set(value):
+		shoulder_line_gap = value
+		_defer_refresh_on_change()
+
 ## Defines the distance in meters between road loop cuts.[br][br]
 ##
 ## This mirrors the same term used in native Curve3D objects where a higher

@@ -27,6 +27,14 @@ const UV_MID_SHOULDER = 0.8  # should be more like 0.9
 #region Geo utilities
 # ------------------------------------------------------------------------------
 
+## Shoulder strip texture U at distance from lane edge, at fixed texture scale with the gap
+## before the edge line cut
+static func shoulder_u(container: RoadContainer, distance: float, uv_width: float) -> float:
+	var texture_width: float = container.shoulder_texture_width
+	var uv_per_meter: float = uv_width * (1.0 - UV_MID_SHOULDER) / texture_width
+	return uv_width - uv_per_meter * minf(container.shoulder_line_gap + distance, texture_width)
+
+
 #
 static func uv_square(uv_lmr1:float, uv_lmr2:float, uv_y: Array) -> Array:
 	assert( len(uv_y) == 2 )
