@@ -75,7 +75,7 @@ const COLOR_END := Color(0.8, 0.1, 0.1) #Color(0.4, 0.7, 0,7)
 
 ## Mesh instanced along the lane to visualize its direction. All lanes share
 ## the same resource by default; assign another mesh to customize the shape.
-@export var lane_pointer_mesh: Mesh = preload("res://addons/road-generator/resources/road_lane_pointer_mesh.res"): set = _set_lane_pointer_mesh
+@export var lane_pointer_mesh: Mesh = preload("res://addons/road-generator/resources/road_lane_pointer_mesh.tres"): set = _set_lane_pointer_mesh
 
 ## Auto queue-free the actors of agents on this lane when the lane exits the
 ## tree, for agents with [member RoadLaneAgent.auto_register] on.
